@@ -13,7 +13,7 @@ export GIT_CONFIG_GLOBAL="$TMP/gitconfig" GIT_CONFIG_NOSYSTEM=1
 git config --global user.name "Test"; git config --global user.email "t@example.com"
 git config --global init.defaultBranch main; git config --global commit.gpgsign false
 unset STRAWHATS_PROTECTED STRAWHATS_AUTO_MERGE STRAWHATS_EFFORT STRAWHATS_MODEL STRAWHATS_HEADLESS \
-      STRAWHATS_STALL_MIN STRAWHATS_BOARD_INTERVAL STRAWHATS_EXTRA_TOOLS
+      STRAWHATS_STALL_MIN STRAWHATS_TASK_TTL_MIN STRAWHATS_BOARD_INTERVAL STRAWHATS_EXTRA_TOOLS
 export STRAWHATS_HOME="$REPO"
 
 # stubs: claude and gh only record their arguments
@@ -654,6 +654,49 @@ test_bug3_start_archives_stop_guard_log() {
   local arc; arc="$(ls -d "$SD"/runs/*-first)"
   [[ -f "$arc/.stop-guard.log" ]] || fail ".stop-guard.log not archived into $arc"
   [[ ! -e "$SD/.stop-guard.log" ]] || fail ".stop-guard.log left in the live run folder"
+}
+# ---------- followups: stale member tasks, unreadable plugin cache (AC-1, AC-2, Z1, Z2) ----------
+test_ac1_stop_guard_stale_member_task_does_not_exempt() {
+  new_repo; local tr="$TMP/transcript.jsonl" j
+  echo 'ran: strawhats start demo' > "$tr"
+  j="$(jq -nc --arg c "$R" --arg t "$tr" '{cwd:$c,transcript_path:$t}')"
+  export STRAWHATS_TASK_TTL_MIN=5
+  "$SH" task start usopp "job" --eta 5m --steps 1 >/dev/null
+  OUT="$("$REPO/hooks/stop-guard.sh" <<<"$j" 2>&1)"; RC=$?; assert_rc 0           # fresh open task: allowed
+  rm -f "$SD/.stop-blocks"; backdate usopp 10
+  OUT="$("$REPO/hooks/stop-guard.sh" <<<"$j" 2>&1)"; RC=$?; assert_rc 2; assert_has "don't stop yet"   # abandoned task (10m > 5m): guard blocks
+  rm -f "$SD/.stop-blocks"; export STRAWHATS_TASK_TTL_MIN=30
+  OUT="$("$REPO/hooks/stop-guard.sh" <<<"$j" 2>&1)"; RC=$?; assert_rc 0           # Z1: same age, longer TTL: still counts as working
+}
+# doctor_with <json>: doctor with a given installed_plugins.json; ONLY_PY=1 hides jq from PATH
+doctor_with() {
+  export CLAUDE_CONFIG_DIR="$TMP/cc-ac2"; mkdir -p "$CLAUDE_CONFIG_DIR/plugins"
+  printf '%s' "$1" > "$CLAUDE_CONFIG_DIR/plugins/installed_plugins.json"
+  if [[ "${ONLY_PY:-}" == 1 ]]; then
+    local nb="$TMP/nojq"; rm -rf "$nb"; mkdir -p "$nb"; local c
+    for c in bash sh env git python3 awk sed grep cat tr head tail sort find xargs cksum cp rm mkdir dirname basename stat date touch mktemp cut wc ls sleep claude gh timeout; do
+      [[ -e "$nb/$c" ]] || { local pth; pth="$(command -v "$c" 2>/dev/null)" && [[ "$pth" == /* ]] && ln -s "$pth" "$nb/$c"; }
+    done
+    PATH="$nb" run "$SH" doctor
+    PATH="$nb" command -v jq >/dev/null && fail "fixture: jq still visible"
+  else run "$SH" doctor; fi
+}
+test_ac2_doctor_unreadable_plugins_json_jq_path() {
+  local bad
+  for bad in '{ not json' '[]' '{}' '{"plugins":[]}'; do
+    doctor_with "$bad"; assert_rc 0; assert_has "warn plugin cache: installed_plugins.json unreadable"; assert_lacks "ok   plugin cache"
+  done
+}
+test_ac2_doctor_unreadable_plugins_json_python_path() {
+  local bad; export ONLY_PY=1
+  for bad in '{ not json' '[]' '{}' '{"plugins":[]}'; do
+    doctor_with "$bad"; assert_rc 0; assert_has "warn plugin cache: installed_plugins.json unreadable"; assert_lacks "ok   plugin cache"
+  done
+}
+test_ac2_doctor_valid_json_without_strawhats_is_not_unreadable() {
+  local ok='{"version":2,"plugins":{"other@x":[]}}'
+  doctor_with "$ok"; assert_rc 0; assert_lacks "unreadable"
+  ONLY_PY=1 doctor_with "$ok"; assert_rc 0; assert_lacks "unreadable"
 }
 test_fix8_unknown_first_word_always_dies() {
   new_repo "demo"; "$SH" state aborted >/dev/null
