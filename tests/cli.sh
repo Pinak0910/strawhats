@@ -548,13 +548,58 @@ test_r3_mtime_has_bsd_fallback() {
 test_z4_install_chmods_guard_git() {
   grep -E '^chmod \+x .*hooks/guard-git\.sh' "$REPO/install.sh" >/dev/null || fail "install.sh does not chmod hooks/guard-git.sh"
 }
+# write_installed <file> <installPath...>: installed_plugins.json in the real multi-line shape; entries in the order given
+# (all but the last are scope=project, the last is scope=user)
+write_installed() {
+  local f="$1" n=$# i=0 sep="" p; shift
+  mkdir -p "$(dirname "$f")"
+  { printf '{\n  "version": 2,\n  "plugins": {\n    "strawhats@strawhats": [\n'
+    for p in "$@"; do
+      i=$((i + 1)); local sc=project; (( i == n - 1 )) && sc=user
+      printf '%s      {\n        "scope": "%s",\n        "installPath": "%s",\n        "version": "x"\n      }' "$sep" "$sc" "$p"; sep=$',\n'
+    done
+    printf '\n    ]\n  }\n}\n'; } > "$f"
+}
 test_z3_doctor_warns_when_plugin_cache_differs() {
-  local c="$HOME/.claude/plugins/cache/strawhats/strawhats/0.1.0"
-  run "$SH" doctor; assert_rc 0; assert_has "home"; assert_lacks "plugin cache"    # no cache: quiet, still finishes
-  mkdir -p "$c"; cp -r "$REPO/hooks" "$c/hooks"
+  export CLAUDE_CONFIG_DIR="$TMP/cc-z3"; local c="$CLAUDE_CONFIG_DIR/plugins/cache/strawhats/strawhats/0.1.0"
+  run "$SH" doctor; assert_rc 0; assert_has "home"; assert_has "ok   plugin cache: not located"   # no installed_plugins.json: says so, never warns
+  assert_lacks "warn plugin cache"
+  mkdir -p "$c"; cp -r "$REPO/hooks" "$c/hooks"; write_installed "$CLAUDE_CONFIG_DIR/plugins/installed_plugins.json" "$c"
   run "$SH" doctor; assert_has "ok   plugin cache hooks match"
   echo "# drift" >> "$c/hooks/guard-git.sh"
   run "$SH" doctor; assert_has "warn plugin cache"; assert_has "install.sh"
+}
+# ---------- bugfixes: doctor hang / false cache warning, stop-guard log archive ----------
+test_bug1_doctor_empty_hooks_no_hang() {
+  export CLAUDE_CONFIG_DIR="$TMP/cc-b1"; local c="$CLAUDE_CONFIG_DIR/plugins/cache/strawhats/strawhats/0.2.0"
+  mkdir -p "$c/hooks"; write_installed "$CLAUDE_CONFIG_DIR/plugins/installed_plugins.json" "$c"
+  # GNU xargs hides the bug (it gives the child /dev/null); BSD xargs without -r runs `cat` on the open stdin and blocks.
+  # This shim has BSD semantics: empty input and no -r -> the command blocks; otherwise defer to the real xargs.
+  mkdir -p "$TMP/bsdbin"; local real; real="$(command -v xargs)"
+  printf '#!/bin/bash\nr=0; for a in "$@"; do [[ "$a" == -*r* ]] && r=1; done\nin="$(cat; echo x)"\nif [[ "$in" == x && $r == 0 ]]; then exec sleep 30; fi\nprintf "%%s" "${in%%x}" | exec %s "$@"\n' "$real" > "$TMP/bsdbin/xargs"
+  chmod +x "$TMP/bsdbin/xargs"
+  PATH="$TMP/bsdbin:$PATH" run timeout 2 "$SH" doctor
+  [[ "$RC" != 124 ]] || fail "doctor hung (killed by timeout 2) with an empty cache hooks dir"
+  assert_rc 0; assert_has "home"
+}
+test_bug2_doctor_uses_installed_version() {
+  export CLAUDE_CONFIG_DIR="$TMP/cc-b2"; local base="$CLAUDE_CONFIG_DIR/plugins/cache/strawhats/strawhats" ip="$CLAUDE_CONFIG_DIR/plugins/installed_plugins.json"
+  mkdir -p "$base/0.2.0"; cp -r "$REPO/hooks" "$base/0.2.0/hooks"                  # installed, matches the clone
+  sleep 1; mkdir -p "$base/0.1.0"; cp -r "$REPO/hooks" "$base/0.1.0/hooks"; echo "# stale" >> "$base/0.1.0/hooks/guard-git.sh"   # newer mtime, drifted, not installed
+  write_installed "$ip" "$base/0.2.0"
+  run "$SH" doctor; assert_rc 0; assert_lacks "warn plugin cache"; assert_has "ok   plugin cache hooks match"
+  mkdir -p "$TMP/other-project"; write_installed "$ip" "$TMP/other-project/none" "$base/0.2.0"   # project entry first, user second (A1)
+  run "$SH" doctor; assert_rc 0; assert_lacks "warn plugin cache"; assert_has "ok   plugin cache hooks match"
+  rm -f "$ip"; run "$SH" doctor; assert_rc 0; assert_lacks "warn plugin cache"; assert_has "ok   plugin cache: not located"   # A5
+  write_installed "$ip" "$REPO"; run "$SH" doctor; assert_rc 0; assert_lacks "warn plugin cache"   # runs from the clone: quiet
+}
+test_bug3_start_archives_stop_guard_log() {
+  new_repo first
+  echo "- stop-guard: allowed stop" > "$SD/.stop-guard.log"
+  "$SH" state aborted >/dev/null; "$SH" start second >/dev/null || fail "second start failed"
+  local arc; arc="$(ls -d "$SD"/runs/*-first)"
+  [[ -f "$arc/.stop-guard.log" ]] || fail ".stop-guard.log not archived into $arc"
+  [[ ! -e "$SD/.stop-guard.log" ]] || fail ".stop-guard.log left in the live run folder"
 }
 test_fix8_unknown_first_word_always_dies() {
   new_repo "demo"; "$SH" state aborted >/dev/null
