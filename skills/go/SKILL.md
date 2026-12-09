@@ -41,7 +41,7 @@ Spawn **zoro** in `plan` mode with `RUN/PLAN.md` and the crew worktree. Zoro log
 For each BLOCKING or MAJOR objection: SendMessage Nami to revise `PLAN.md` (plan attack: 1 revision), or overrule it yourself with `DECISION (Luffy): … because …` in DISCUSSION.md. MINOR objections → Nami's choice.
 
 ## Two flows
-- **Feature flow:** Luffy → Nami → Zoro (plan) → Franky ∥ Usopp (huddle → build → review each other → fix → combine) → Brook (docs + `PR.md`) → Robin (gate) → Zoro (final cut) → draft PR → Brook retro. Chopper is not in the feature flow.
+- **Feature flow:** Luffy → Nami → Zoro (plan) → Franky ∥ Usopp (huddle → build → review each other → fix → combine) → Robin (gate) → Zoro (final cut) → Brook (docs + `PR.md`) → draft PR → Brook retro. Chopper is not in the feature flow.
 - **Bugfix flow:** the same, but with Chopper and one dev. Luffy picks the dev (Usopp for edge-case-heavy root causes, Franky for straightforward ones) and logs why with a DECISION in DISCUSSION.md. Chopper and the dev huddle; Chopper reproduces with a failing test and combines it; the dev fixes; they review each other; the dev combines.
 
 ## Round caps
@@ -61,7 +61,6 @@ Discussion never runs long. Luffy ends it with a DECISION line when a cap is hit
 4. **Scope.** After each build or fix hand-off, and before anyone combines, run `strawhats scope <member>` (Chopper runs his own before his merge). Off-slice files must be justified in DISCUSSION.md or reverted; pass the output to Robin.
 5. **Pair review** (pair review: 2 rounds). Each member reviews the other's diff (`git diff <crew-branch>...<crew-branch>--<member>`, in the reviewer's worktree), asking of every new test: "would this fail on the base code?". Pass findings to the author in a fresh spawn to fix and commit, then re-run `strawhats scope`. Log the outcome in DISCUSSION.md.
 6. **Combine.** Luffy does not merge slices. Spawn each dev fresh, one after the other, to run `strawhats merge <self>` for their own slice and resolve any conflict (exit 3: merge the crew branch into their branch, test, commit, retry).
-7. **Release — Brook.** Always before the gate, so his docs are reviewed. `strawhats worktree brook`, then ONE spawn of **brook** in `release` mode: docs and changelog the change affects, `RUN/PR.md`, then `strawhats merge brook` (exit 3: `git merge <crew-branch>`, resolve, retry). `PR.md` is line 1 the title (72 characters max), a blank line, then Summary, Changes, How it was verified, Review, Risks, and `Built by the StrawHats crew.` The gate has not run yet, so "How it was verified" and "Review" start as a placeholder; you fill them in step 8a from Robin's Evidence table and the verdicts.
 
 ## 5. Gate — Robin
 Round N starts at 1; there are at most 3 gate rounds. Run `strawhats board` once. Then record the gate HEAD: `strawhats log luffy "gate N head=<sha>"` (`git -C <crew worktree> rev-parse --short HEAD`).
@@ -84,9 +83,10 @@ The **rework loop**, if N < 3:
 You may overrule a MAJOR finding only by writing a DECISION with evidence. You may never overrule a failing test or a security finding. If round 3 still fails, go to **8b**.
 
 ## 8a. Finish — success
-1. Fill the two placeholder sections of `PR.md` (How it was verified, Review) from Robin's Evidence and the final verdicts. The PR opens only after Robin APPROVE, no BLOCKING from Zoro, and `PR.md` exists. Devs never open PRs. Unless `--local` was given, run `strawhats pr`.
-2. If it fails because there is no remote, gh is missing, or gh is not logged in, run `strawhats state done-local` and remember why.
-3. Go to 9.
+1. **Release — Brook.** `strawhats worktree brook`, then ONE spawn of **brook** in `release` mode with the crew worktree, `RUN/PR.md` as the output path, and `RUN/REVIEW.md` (Robin's Evidence table and the Robin and Zoro verdicts). Brook writes the docs and changelog, writes `PR.md` complete (no placeholders; Luffy writes no PR text), and runs `strawhats merge brook` (exit 3: `git merge <crew-branch>`, resolve, retry). `PR.md` is line 1 the title (72 characters max), a blank line, then Summary, Changes, How it was verified, Review, Risks, and `Built by the StrawHats crew.`; Risks says that docs commits landed after the gate.
+2. The PR opens only after Robin APPROVE, no BLOCKING from Zoro, and `PR.md` exists. Devs never open PRs. Unless `--local` was given, run `strawhats pr`.
+3. If it fails because there is no remote, gh is missing, or gh is not logged in, run `strawhats state done-local` and remember why.
+4. Go to 9.
 
 ## 8b. Finish — escalation
 1. Write `RUN/ESCALATION.md`: what was built, what still fails (with evidence), what the crew tried, 2–3 options with your recommendation, and what you need from the user.

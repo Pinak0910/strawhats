@@ -33,9 +33,9 @@ The user is Luffy's buddy and the crew's client. Only Luffy talks to them.
 | Set Sail | Luffy, Nami, Zoro | Scope the mission, chart the plan, attack the plan |
 | Huddle | Franky + Usopp | Each proposes an approach, critiques the other's, they converge |
 | Pair review | Franky + Usopp (bugfix: Chopper + one dev) | Each reviews the other's work before it is combined |
-| Release | Brook | Docs and `PR.md`, always before the gate so his docs are reviewed |
 | Gate | Robin | Runs tests and lint; APPROVE or REQUEST CHANGES, confidence per item |
 | Final cut | Zoro | Only after Robin APPROVE: production failure modes, security, simpler alternatives |
+| Release | Brook | After the final cut: docs and a complete `PR.md` (real Evidence, verdicts, Risks) |
 | Log Pose | Brook | Retro: estimated vs actual time, lessons recorded, upgrades proposed |
 
 ## Decision rules
@@ -51,7 +51,7 @@ The user is Luffy's buddy and the crew's client. Only Luffy talks to them.
 | `STATUS.md` | everyone (task commands and `strawhats log`) | Timeline of the run and test evidence |
 | `TASKS.md` | everyone via `strawhats task` | Per-member jobs, ticks, estimated vs actual time; read by `strawhats board` |
 | `REVIEW.md` | Robin and Zoro | Review rounds and verdicts |
-| `PR.md` | Brook (Luffy fills the verification and review sections after the gate) | PR title (line 1), blank line, PR body |
+| `PR.md` | Brook, after the final cut, complete (Luffy writes no PR text) | PR title (line 1), blank line, PR body |
 | `ESCALATION.md` | Luffy | Only when the gate still fails after 3 rework rounds |
 | `lessons.md` | Brook | Project lessons that persist across runs |
 
