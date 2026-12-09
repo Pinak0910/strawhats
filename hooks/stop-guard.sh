@@ -19,13 +19,13 @@ sd="$(dirname "$common")/.strawhats"
 [[ -n "$transcript" && -f "$transcript" ]] && grep -q 'strawhats start' "$transcript" || exit 0
 
 # loop guard: count consecutive blocks; reset whenever STATUS.md shows progress
-mark="$(stat -c %Y "$sd/STATUS.md" 2>/dev/null || echo 0)"
+mark="$(stat -c %Y "$sd/STATUS.md" 2>/dev/null || stat -f %m "$sd/STATUS.md" 2>/dev/null || echo 0)"
 last_mark=0; count=0
 [[ -f "$sd/.stop-blocks" ]] && read -r last_mark count < "$sd/.stop-blocks"
 [[ "$count" =~ ^[0-9]+$ ]] || count=0
 [[ "$mark" != "$last_mark" ]] && count=0
 if (( count >= 2 )); then
-  printf -- '- `%s` **stop-guard**: allowed stop after 2 blocks with no progress\n' "$(date '+%F %T')" >> "$sd/STATUS.md"
+  printf -- '- `%s` **stop-guard**: allowed stop after 2 blocks with no progress\n' "$(date '+%F %T')" >> "$sd/.stop-guard.log"   # not STATUS.md: its mtime is the run's heartbeat
   rm -f "$sd/.stop-blocks"; exit 0
 fi
 echo "$mark $((count + 1))" > "$sd/.stop-blocks"

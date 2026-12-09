@@ -69,7 +69,7 @@ run_state() { head -1 "$1/STATE" 2>/dev/null || true; }
 run_active() {
   [[ "$(run_state "$1")" =~ ^(running|waiting)$ ]] || return 1
   local h="${STRAWHATS_STALE_HOURS:-6}" m; [[ "$h" =~ ^[0-9]+$ ]] || h=6
-  m="$(stat -c %Y "$1/STATUS.md" 2>/dev/null)" || return 1
+  m="$(stat -c %Y "$1/STATUS.md" 2>/dev/null || stat -f %m "$1/STATUS.md" 2>/dev/null)" || return 1
   (( $(date +%s) - m <= h * 3600 ))
 }
 cmd_active() { in_git || return 1; run_active "$(main_dir)/.strawhats"; }
@@ -270,7 +270,7 @@ cmd_doctor() {
   for c in git claude; do command -v "$c" >/dev/null && echo "ok   $c" || { echo "MISS $c"; ok=0; }; done
   command -v gh >/dev/null && { gh auth status >/dev/null 2>&1 && echo "ok   gh (logged in)" || echo "warn gh not logged in: runs finish locally, no PR"; } || echo "warn gh missing: runs finish locally, no PR"
   command -v jq >/dev/null && echo "ok   jq" || echo "warn jq missing: stop guard falls back to python3"
-  local cache; cache="$(ls -dt "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/strawhats/strawhats/*/ 2>/dev/null | head -1)"
+  local cache; cache="$(ls -dt "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/strawhats/strawhats/*/ 2>/dev/null | head -1 || true)"
   if [[ -n "$cache" && -d "$cache/hooks" ]]; then      # the plugin cache only changes on install.sh / plugin update
     local sum='(cd "$1/hooks" && find . -type f | sort | xargs cat | cksum)'
     if [[ "$(bash -c "$sum" _ "$cache")" == "$(bash -c "$sum" _ "$ROOT")" ]]; then echo "ok   plugin cache hooks match this clone"

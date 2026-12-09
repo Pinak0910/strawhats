@@ -529,12 +529,28 @@ test_z2_stale_run_stops_blocking_stop_guard() {
   rm -f "$SD/.stop-blocks"; stale_run 7
   OUT="$("$REPO/hooks/stop-guard.sh" <<<"$j" 2>&1)"; RC=$?; assert_rc 0
 }
+# mtime <file>: epoch mtime, GNU then BSD
+mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
+test_r3_stop_guard_allowed_stop_keeps_heartbeat() {
+  new_repo; local tr="$TMP/transcript.jsonl" j m0
+  echo 'ran: strawhats start demo' > "$tr"
+  j="$(jq -nc --arg c "$R" --arg t "$tr" '{cwd:$c,transcript_path:$t}')"
+  touch -d "330 minutes ago" "$SD/STATUS.md"; m0="$(mtime "$SD/STATUS.md")"
+  local i; for i in 1 2 3; do OUT="$("$REPO/hooks/stop-guard.sh" <<<"$j" 2>&1)"; RC=$?; done
+  assert_rc 0                                                                    # third Stop is allowed
+  [[ "$(mtime "$SD/STATUS.md")" == "$m0" ]] || fail "stop-guard refreshed STATUS.md mtime"
+  STRAWHATS_STALE_HOURS=5 run "$SH" active; assert_rc 1                          # 5.5h old: stale at 5h, not kept alive
+}
+test_r3_mtime_has_bsd_fallback() {
+  local bad; bad="$(grep -rn 'stat -c %Y' "$REPO/bin" "$REPO/hooks" | grep -v 'stat -f %m' || true)"
+  [[ -z "$bad" ]] || fail "stat -c without the BSD fallback: $bad"
+}
 test_z4_install_chmods_guard_git() {
   grep -E '^chmod \+x .*hooks/guard-git\.sh' "$REPO/install.sh" >/dev/null || fail "install.sh does not chmod hooks/guard-git.sh"
 }
 test_z3_doctor_warns_when_plugin_cache_differs() {
   local c="$HOME/.claude/plugins/cache/strawhats/strawhats/0.1.0"
-  run "$SH" doctor; assert_lacks "plugin cache"                                    # no cache: quiet
+  run "$SH" doctor; assert_rc 0; assert_has "home"; assert_lacks "plugin cache"    # no cache: quiet, still finishes
   mkdir -p "$c"; cp -r "$REPO/hooks" "$c/hooks"
   run "$SH" doctor; assert_has "ok   plugin cache hooks match"
   echo "# drift" >> "$c/hooks/guard-git.sh"
