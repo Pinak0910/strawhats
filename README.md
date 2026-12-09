@@ -83,7 +83,7 @@ Env: `STRAWHATS_STALL_MIN` (minutes without a tick before 💤, default 5), `STR
 
 **Bugfix flow:** the same, but Chopper and one dev (Luffy picks, and logs why) huddle. Chopper reproduces with a failing test, the dev fixes, and they review each other. Chopper is not in the feature flow.
 
-**Rework loop:** Robin or Zoro rejections go back to the devs (and Chopper on bugs) for at most 3 rounds. After that Luffy writes `.strawhats/ESCALATION.md` instead of a PR. Hand-offs to Luffy are at most 10 lines plus file paths.
+**Rework loop:** Robin or Zoro rejections go back to the devs (and Chopper on bugs) until the gate passes, with at most 3 gate rounds in total. If round 3 still fails, Luffy writes `.strawhats/ESCALATION.md` instead of a PR. Hand-offs to Luffy are at most 10 lines plus file paths.
 
 Run files live in `<project>/.strawhats/`. It is excluded from git through `.git/info/exclude`, never committed.
 
@@ -94,7 +94,7 @@ Run files live in `<project>/.strawhats/`. It is excluded from git through `.git
 - `guard-git` is best effort: it blocks plain `git push` to protected branches and `gh pr merge` during an active run, and never affects other repos, but it can't parse every shell trick, so the rule still binds every member. Clear a stale run with `strawhats state aborted`.
 - `STRAWHATS_AUTO_MERGE` is reserved and does nothing yet. Nothing ever auto-merges.
 - The only outward action is the final push and draft PR, and only after every gate passes.
-- Robin and Zoro are read-only. Tests are never weakened to get a green run.
+- Robin and Zoro are read-only on code; their only write is the append to `REVIEW.md`. Tests are never weakened to get a green run.
 - A Stop hook keeps the crew working until a PR, a local finish, or an escalation exists. It gives up after 3 blocks with no progress.
 
 ## Evolving the crew

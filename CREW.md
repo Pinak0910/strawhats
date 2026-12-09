@@ -52,7 +52,7 @@ The user is Luffy's buddy and the crew's client. Only Luffy talks to them.
 | `TASKS.md` | everyone via `strawhats task` | Per-member jobs, ticks, estimated vs actual time; read by `strawhats board` |
 | `REVIEW.md` | Robin and Zoro | Review rounds and verdicts |
 | `PR.md` | Brook, after the final cut, complete (Luffy writes no PR text) | PR title (line 1), blank line, PR body |
-| `ESCALATION.md` | Luffy | Only when the gate still fails after 3 rework rounds |
+| `ESCALATION.md` | Luffy | Only when the gate still fails after 3 gate rounds (round 3 is the last) |
 | `lessons.md` | Brook | Project lessons that persist across runs |
 
 ## Tracking and talking (plain bash, no model tokens)
