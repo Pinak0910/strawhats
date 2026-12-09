@@ -399,4 +399,109 @@ test_ac16_hooks_json_registers_guard() {
   [[ -x "$GUARD" ]] || fail "guard-git.sh is not executable"
 }
 
+# ---------- review round 1: regression tests (all fail on the pre-fix code) ----------
+test_fix1_task_numbers_with_leading_zeros() {
+  new_repo
+  run "$SH" task start franky "x" --eta 08m --steps 08; assert_rc 0
+  file_has "$SD/TASKS.md" "eta=8m steps=8 job=x"
+  run "$SH" task tick franky "AC-1: y" --eta 09m; assert_rc 0
+  run "$SH" board; assert_rc 0; assert_has "1/8"; assert_has "m/9m"
+  run "$SH" task start usopp "x" --eta 09 --steps 010; assert_rc 0
+  file_has "$SD/TASKS.md" "eta=9m steps=10 job=x"
+}
+test_fix1_task_rejects_zero_and_bare_eta() {
+  new_repo
+  run "$SH" task start franky "x" --eta 0m; assert_rc_ne 0; assert_has "--eta"
+  run "$SH" task start franky "x" --eta 00; assert_rc_ne 0; assert_has "--eta"
+  run "$SH" task start franky "x" --eta; assert_rc_ne 0; assert_has "--eta"
+  run "$SH" task start franky "x" --eta 5m --steps 000; assert_rc_ne 0; assert_has "--steps"
+  "$SH" task start franky "x" --eta 5m >/dev/null
+  run "$SH" task tick franky "AC-1: y" --eta; assert_rc_ne 0; assert_has "--eta"
+  run "$SH" task tick franky "AC-1: y" --eta 0m; assert_rc_ne 0; assert_has "--eta"
+}
+test_fix2_scope_uses_net_diff_reverted_file_clears() {
+  new_repo; write_plan
+  local wt; wt="$("$SH" worktree franky)"
+  commit_file "$wt" bin/ok.sh; commit_file "$wt" README.md
+  run "$SH" scope franky; assert_rc 2; assert_has "OFF-SLICE: README.md"
+  git -C "$wt" checkout -q "$(cat "$SD/BRANCH")" -- README.md; git -C "$wt" commit -q -m "fix: revert README"
+  run "$SH" scope franky; assert_rc 0; assert_has "scope ok"
+}
+test_fix2_scope_counts_both_sides_of_a_rename() {
+  new_repo; write_plan
+  commit_file "$CREW" src/old.sh                  # off-slice file already on the crew branch
+  local wt; wt="$("$SH" worktree franky)"
+  mkdir -p "$wt/bin"; git -C "$wt" mv src/old.sh bin/new.sh; git -C "$wt" commit -q -m "refactor: move"
+  run "$SH" scope franky; assert_rc 2; assert_has "OFF-SLICE: src/old.sh"; assert_lacks "OFF-SLICE: bin/new.sh"
+}
+test_fix3_scope_empty_range_says_nothing_ahead() {
+  new_repo; write_plan
+  local wt; wt="$("$SH" worktree franky)"
+  commit_file "$wt" bin/ok.sh
+  "$SH" merge franky >/dev/null || fail "merge failed"
+  run "$SH" scope franky; assert_rc 0; assert_has "nothing ahead of the crew branch"; assert_lacks "scope ok"
+  run "$SH" scope usopp; assert_rc_ne 0                       # no branch at all is still an error
+}
+test_fix4_hook_judges_the_repo_the_push_targets() {
+  new_repo
+  local o; o="$(mktemp -d "$TMP/other.XXXXXX")"; git -C "$o" init -q -b main; git -C "$o" commit -q --allow-empty -m base
+  assert_allowed "cd $o && git push origin main"
+  assert_allowed "git -C $o push origin main"
+  assert_allowed "git push origin main" "$o"
+  assert_denied "cd $R && git push origin main" "$o"          # starts elsewhere, pushes inside the run's repo
+  assert_denied "git -C $R push origin main" "$o"
+  assert_denied "cd $o && cd $R && git push origin main"
+  assert_allowed "cd $o && gh pr merge 5"
+  assert_denied "cd $R && gh pr merge 5" "$o"
+}
+test_fix5_hook_ignores_quoted_text_and_heredocs() {
+  new_repo
+  assert_allowed 'git commit -m "feat: guard; gh pr merge is denied"'
+  assert_allowed "git commit -m 'docs: git push origin main && gh pr merge 5'"
+  assert_allowed 'git commit -m "x; git push origin main"'
+  assert_allowed 'gh issue comment 5 --body "please do not gh pr merge"'
+  assert_allowed 'gh issue comment 5 --body "pr merge"'
+  assert_allowed $'git commit -F - <<\'EOF\'\nfeat: x\ngh pr merge 5\ngit push origin main\nEOF'
+  assert_allowed $'git commit -m "$(cat <<\'EOF\'\nfeat: don\'t; gh pr merge 5\nEOF\n)"'
+  assert_denied 'git commit -m "msg" && git push origin main'
+  assert_denied 'echo "a; b" ; git push origin "HEAD:main"'
+  assert_denied $'git commit -F - <<\'EOF\'\nfeat: x\nEOF\ngit push origin main'
+  assert_denied 'git push origin "main"'
+}
+test_fix6_hook_sees_through_wrappers() {
+  new_repo
+  local c
+  for c in "if true; then git push origin main; fi" "true && { git push origin main; }" "(git push origin main)" \
+           "env FOO=1 git push origin main" "command git push origin main" "sudo git push origin main" \
+           "exec git push origin main" "nohup git push origin main" "for i in 1; do git push origin main; done" \
+           "env -i git push origin main" "echo \$(git push origin main)" "if true; then gh pr merge 5; fi" \
+           "env GH_TOKEN=x gh pr merge 5"; do
+    assert_denied "$c"
+  done
+}
+test_fix6_hook_denies_glob_refspecs_all_and_mirror() {
+  new_repo
+  assert_denied "git push origin 'refs/heads/*:refs/heads/*'"
+  assert_denied "git push origin HEAD:refs/heads/rel*"
+  assert_denied "git push --all origin"
+  assert_denied "git push --mirror origin"
+  assert_denied "git push origin --all"
+  assert_allowed "git push --all origin" "$TMP"                # no run there
+  assert_allowed "git push --tags origin"
+}
+test_fix7_hook_deny_message_hints_stale_run() {
+  new_repo
+  hook "git push origin main"; assert_rc 2; assert_has "(stale run? strawhats state aborted)"
+  hook "gh pr merge 5";        assert_rc 2; assert_has "(stale run? strawhats state aborted)"
+}
+test_fix8_unquoted_multiword_requirement_goes_to_go() {
+  new_repo; : > "$CALLS"
+  run "$SH" add dark mode; assert_rc 0
+  file_has "$CALLS" "claude -p /strawhats:go add dark mode"
+  : > "$CALLS"
+  run "$SH" tsk; assert_rc_ne 0; assert_has "unknown command: tsk"          # a single unknown word is still a typo
+  [[ ! -s "$CALLS" ]] || fail "claude was called: $(cat "$CALLS")"
+  STRAWHATS_HEADLESS=1 run "$SH" add dark mode; assert_rc_ne 0; assert_has "nested run refused"
+}
+
 run_tests "${1:-}"

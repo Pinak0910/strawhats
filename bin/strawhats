@@ -295,21 +295,23 @@ cmd_task() {
   case "$sub" in start|tick|done) ;; *) die "usage: strawhats task start|tick|done <member> ... (see: strawhats --help)";; esac
   ctx; local m; m="$(member "${1:-}")"; shift
   tasks_load
-  local eta="" steps=1 text=""
+  local eta="" steps=1 text="" eta_given=0
   if [[ "$sub" != done ]]; then
     text="${1:-}"; [[ -n "$text" && "$text" != --* ]] || die "usage: strawhats task $sub $m \"<${sub/start/job}${sub/tick/AC-x: note}>\" ..."
     shift; text="${text//|//}"; text="${text//$'\n'/ }"
     while (( $# )); do case "$1" in
-      --eta) eta="${2:-}"; shift $(( $# > 1 ? 2 : 1 ));;
+      --eta) eta="${2:-}"; eta_given=1; shift $(( $# > 1 ? 2 : 1 ));;
       --steps) steps="${2:-}"; shift $(( $# > 1 ? 2 : 1 ));;
       *) die "unexpected argument: $1";; esac; done
     eta="${eta%m}"
-    [[ -z "$eta" || "$eta" =~ ^[0-9]+$ ]] || die "--eta wants minutes like 20m"
-    [[ "$steps" =~ ^[1-9][0-9]*$ ]] || die "--steps wants a positive number"
+    if (( eta_given )); then   # 10# so 08 is eight, not a bad octal number
+      [[ "$eta" =~ ^[0-9]{1,6}$ ]] && eta=$((10#$eta)) && (( eta > 0 )) || die "--eta wants minutes like 20m (a positive number)"
+    fi
+    [[ "$steps" =~ ^[0-9]{1,6}$ ]] && steps=$((10#$steps)) && (( steps > 0 )) || die "--steps wants a positive number"
   fi
   case "$sub" in
     start)
-      [[ -n "$eta" ]] || die "--eta <N>m is required (your estimate in minutes, e.g. --eta 20m)"
+      (( eta_given )) || die "--eta <N>m is required (your estimate in minutes, e.g. --eta 20m)"
       task_row "$m" start "eta=${eta}m steps=$steps job=$text"
       cmd_log "$m" "task start: $text (eta ${eta}m, $steps steps)";;
     tick)
@@ -392,7 +394,9 @@ cmd_scope() {
   done < "$SD/PLAN.md"
   owns="${owns//\`/}"; read -r -a pats <<< "${owns//,/ }"
   (( ${#pats[@]} )) || die "no Owns found for $m (expected an 'Owns:' line under '### Slice X ($m)' in $SD/PLAN.md)"
-  # the member's own commits since the merge-base with the crew branch; merges and crew-branch commits are excluded
+  # net change since the merge-base with the crew branch: reverted files clear, both sides of a rename count
+  local changed; changed="$(git -C "$MAIN" diff --name-only --no-renames "$BRANCH...$b" | sort -u)"
+  [[ -n "$changed" ]] || { echo "nothing ahead of the crew branch"; return 0; }
   while IFS= read -r f; do
     [[ -n "$f" ]] || continue; ok=0
     for p in "${pats[@]}"; do
@@ -401,7 +405,7 @@ cmd_scope() {
       else [[ "$f" == "$p" ]] && ok=1; fi
     done
     (( ok )) || { echo "OFF-SLICE: $f"; off=1; }
-  done < <(git -C "$MAIN" log --no-merges --name-only --format= "$BRANCH..$b" | sort -u)
+  done <<< "$changed"
   (( off )) && return 2
   echo "scope ok"
 }
@@ -446,5 +450,6 @@ case "${1:-}" in
   path) echo "$ROOT";;
   doctor) cmd_doctor;;
   *" "*) cmd_go "$@";;                     # strawhats "<requirement>"
-  *) die "unknown command: $1 (see: strawhats --help; to run the crew: strawhats go \"<requirement>\")";;
+  *) if (( $# > 1 )); then cmd_go "$@"     # strawhats add dark mode (unquoted); a lone unknown word is a typo
+     else die "unknown command: $1 (see: strawhats --help; to run the crew: strawhats go \"<requirement>\")"; fi;;
 esac
