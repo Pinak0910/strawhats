@@ -53,6 +53,49 @@ backdate() {
 }
 board_line() { printf '%s\n' "$OUT" | grep -m1 "^$1" || fail "board has no line for $1; output: $OUT"; }
 
+# ---------- tokens: strawhats tokens + board block ----------
+test_tok_cli() {
+  new_repo
+  run "$SH" tokens franky 300 usopp 100; assert_rc 0
+  grep -qE '^\| [0-9]+ \| [^|]+ \| franky \| tokens \| n=300 \|$' "$SD/TASKS.md" || fail "no franky tokens row"
+  grep -qE '\| usopp \| tokens \| n=100 \|$' "$SD/TASKS.md" || fail "no usopp tokens row"
+  [[ "$(grep -c 'tokens: franky=300 usopp=100' "$SD/STATUS.md")" == 1 ]] || fail "expected one STATUS line"
+  local before; before="$(cat "$SD/TASKS.md")"
+  run "$SH" tokens franky 5 usopp; assert_rc 1
+  run "$SH" tokens franky abc; assert_rc 1
+  run "$SH" tokens franky 0; assert_rc 1
+  run "$SH" tokens franky 5 luffy 5; assert_rc 1; assert_has "luffy"
+  run "$SH" tokens franky 5 sanji 5; assert_rc 1
+  run "$SH" tokens; assert_rc 1
+  [[ "$(cat "$SD/TASKS.md")" == "$before" ]] || fail "bad input wrote rows"
+}
+test_tok_board() {
+  new_repo
+  "$SH" task start franky "build" --eta 10m --steps 2 >/dev/null
+  run "$SH" board; assert_rc 0; assert_has "tokens: none recorded"; assert_has "luffy: n/a"
+  "$SH" tokens franky 1 usopp 1 robin 1 >/dev/null
+  run "$SH" board; assert_rc 0
+  assert_has "0/2"
+  printf '%s\n' "$OUT" | grep -qE '^  franky +1 +34%$' || fail "franky 34%: $OUT"
+  printf '%s\n' "$OUT" | grep -qE '^  usopp +1 +33%$' || fail "usopp 33%: $OUT"
+  printf '%s\n' "$OUT" | grep -qE '^  robin +1 +33%$' || fail "robin 33%: $OUT"
+  printf '%s\n' "$OUT" | grep -qE '^  total +3$' || fail "total: $OUT"
+  assert_has "luffy: n/a"
+  "$SH" tokens franky 1199 >/dev/null     # repeat spawns add up: franky 1200
+  run "$SH" board
+  printf '%s\n' "$OUT" | grep -qE '^  franky +1200 +100%$' || fail "summed franky: $OUT"
+}
+test_tok_negative_correction() {
+  new_repo
+  "$SH" tokens franky 1200 usopp 800 >/dev/null
+  run "$SH" tokens franky -200; assert_rc 0
+  run "$SH" board
+  printf '%s\n' "$OUT" | grep -qE '^  franky +1000 +56%$' || fail "corrected franky: $OUT"
+  printf '%s\n' "$OUT" | grep -qE '^  usopp +800 +44%$' || fail "usopp: $OUT"
+  printf '%s\n' "$OUT" | grep -qE '^  total +1800$' || fail "total: $OUT"
+  run "$SH" tokens franky -0; assert_rc 1
+}
+
 # ---------- AC-2: headless go ----------
 test_ac2_go_uses_medium_effort_and_opus() {
   new_repo; "$SH" state aborted >/dev/null; : > "$CALLS"

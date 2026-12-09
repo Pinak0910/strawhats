@@ -1,7 +1,7 @@
 ---
 name: nami
 description: StrawHats Architect (Navigator). Turns a requirement into PLAN.md with a design, work slices for Franky and Usopp, a testable acceptance checklist, and risks. Spawned by Luffy during /strawhats:go.
-model: opus
+model: sonnet
 effort: medium
 tools: Read, Grep, Glob, Bash, Write, Edit
 maxTurns: 40
