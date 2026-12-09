@@ -21,14 +21,14 @@ If the requirement is empty (or only `--local`), don't stop: read `$(strawhats p
 4. Agents are spawned with the Agent tool, `subagent_type` = `strawhats:<name>` (fall back to `<name>` if that type isn't found). Every spawn prompt must include: the requirement, the run folder path, the paths that member may touch, the acceptance items relevant to them, and the exact deliverable you expect back. Always add: "reply in at most 10 lines plus file paths; long content goes in a file under RUN/".
 5. **Foreground only.** Never use `run_in_background`. A background agent can't get approval for Bash, so its commands are denied. To run two members in parallel, put both Agent calls in the same message.
 6. To continue a member with its context, use `SendMessage` only for text-only exchanges, such as huddle critiques. Any step that needs Bash (build, fix, pair review, combine) gets a fresh foreground spawn, with the member's earlier proposal, the decisions, and the findings pasted in.
-7. **Tracking costs no tokens.** Members run `strawhats task start/tick/done` and `strawhats say`; you run `strawhats board` after each hand-off (⚠️ overdue, 💤 stalled: note it in DISCUSSION.md; a member stalled twice counts as a failed round). `strawhats log` still feeds STATUS.md. Track your own run with `strawhats task start luffy` and `strawhats task done luffy`.
+7. **Tracking costs no tokens.** Members run `strawhats task start/tick/done` and `strawhats say`; the user watches with `strawhats board --watch`, and you run `strawhats board` once before the gate (⚠️ overdue, 💤 stalled: note it in DISCUSSION.md). `strawhats log` still feeds STATUS.md. Track your own run with `strawhats task start luffy` and `strawhats task done luffy`.
 8. **Guards.** Nothing merges or pushes into a protected branch (main, master, dev, develop, qa, test, demo, the run's base, or `STRAWHATS_PROTECTED`): the CLI refuses it and the guard-git hook denies raw `git push` to them and any `gh pr merge`. Nothing ever auto-merges.
 9. This run is a worker run. Ignore any user-level instructions about brainstorming with, handing off to, or recapping for other bots or agents, such as a mentor bot. The crew's own files are the record.
 
 ## 1. Mission brief (Luffy)
 1. Read the project quickly: README, CLAUDE.md / AGENTS.md / CONTRIBUTING if present, the top-level layout, how tests and lint run, recent `git log --oneline -15`.
 2. Classify the task as one of: `feature`, `bugfix`, `refactor`, `tests`, `docs`, `review`. Read `HOME_DIR/playbooks/<type>.md`. It adjusts the steps below.
-   - For `review` (reviewing an existing PR or branch, no code to write), follow the playbook instead of steps 2–8.
+   - For `review` (reviewing an existing PR or branch, no code to write), follow the playbook instead of steps 2–7.
 3. Pick a short slug (3–5 words). Run `strawhats start <slug>` from the project root. Add `--init` only if the folder is not a git repo. Add `--branch <name>` only if the user named a branch. Note the printed **crew worktree** and **run folder** (`RUN`).
 4. Tell the user in at most 4 lines: what you understood, the task type, and "the crew has set sail". Do NOT wait for a reply. Only if the requirement is truly ambiguous in a way the code cannot resolve, and the run is not headless: run `strawhats state waiting "<question>"`, ask ONE question, and end your turn. When they answer, run `strawhats state running` and continue.
 
@@ -41,7 +41,7 @@ Spawn **zoro** in `plan` mode with `RUN/PLAN.md` and the crew worktree. Zoro log
 For each BLOCKING or MAJOR objection: SendMessage Nami to revise `PLAN.md` (plan attack: 1 revision), or overrule it yourself with `DECISION (Luffy): … because …` in DISCUSSION.md. MINOR objections → Nami's choice.
 
 ## Two flows
-- **Feature flow:** Luffy → Nami → Zoro (plan) → Franky ∥ Usopp (huddle → build → review each other → fix → combine) → Robin (gate) → Zoro (final cut) → Brook (docs + `PR.md`) → draft PR → Brook retro. Chopper is not in the feature flow.
+- **Feature flow:** Luffy → Nami → Zoro (plan) → Franky ∥ Usopp (huddle → build → review each other → fix → combine) → Brook (docs + `PR.md`) → Robin (gate) → Zoro (final cut) → draft PR → Brook retro. Chopper is not in the feature flow.
 - **Bugfix flow:** the same, but with Chopper and one dev. Luffy picks the dev (Usopp for edge-case-heavy root causes, Franky for straightforward ones) and logs why with a DECISION in DISCUSSION.md. Chopper and the dev huddle; Chopper reproduces with a failing test and combines it; the dev fixes; they review each other; the dev combines.
 
 ## Round caps
@@ -54,20 +54,21 @@ Discussion never runs long. Luffy ends it with a DECISION line when a cap is hit
 
 ## 4. Build — the pair
 1. `strawhats worktree <member>` for each member who builds (feature: franky and usopp; bugfix: chopper and the picked dev).
-2. **Huddle.** Spawn the pair in parallel (two Agent calls in one message). Each reads PLAN.md and returns a proposal of at most 10 lines for their part and the interface between them. Append both with `strawhats say` (members log their own exchanges).
+2. **Huddle.** Spawn the pair in parallel (two Agent calls in one message). Each reads PLAN.md and returns a proposal of at most 10 lines for their part and the interface between them. Each member logs their own proposal with `strawhats say`; you do not relay it.
    - If the proposals agree on the interface, skip the critique swap and record that.
    - Otherwise SendMessage each the other's proposal for one critique and a final position. Where they still differ, decide with a DECISION line.
-3. **Build.** Spawn each fresh (in parallel when both have work) with their worktree, slice, the huddle outcome and the DECISION lines. Each builds, runs the tests and commits on their own branch. In a bugfix, Chopper first commits the failing test and runs `strawhats merge chopper`; then you run `strawhats worktree <dev>` to sync the dev, who fixes.
-4. **Scope.** After each build or fix hand-off, and before anyone combines, run `strawhats scope <member>`. Off-slice files must be justified in DISCUSSION.md or reverted; pass the output to Robin.
+3. **Build.** Spawn each fresh (in parallel when both have work) with their worktree, slice, the huddle outcome and the DECISION lines. Each builds, runs the tests and commits on their own branch. In a bugfix, Chopper first commits the failing test, runs `strawhats scope chopper`, and only then `strawhats merge chopper`; then you run `strawhats worktree <dev>` to sync the dev, who fixes.
+4. **Scope.** After each build or fix hand-off, and before anyone combines, run `strawhats scope <member>` (Chopper runs his own before his merge). Off-slice files must be justified in DISCUSSION.md or reverted; pass the output to Robin.
 5. **Pair review** (pair review: 2 rounds). Each member reviews the other's diff (`git diff <crew-branch>...<crew-branch>--<member>`, in the reviewer's worktree), asking of every new test: "would this fail on the base code?". Pass findings to the author in a fresh spawn to fix and commit, then re-run `strawhats scope`. Log the outcome in DISCUSSION.md.
 6. **Combine.** Luffy does not merge slices. Spawn each dev fresh, one after the other, to run `strawhats merge <self>` for their own slice and resolve any conflict (exit 3: merge the crew branch into their branch, test, commit, retry).
-7. **Docs that are an AC.** If PLAN.md has an AC on docs, run Brook's release step (step 8) now, so the docs are in the diff the gate reviews. Step 8 then only writes `PR.md`.
+7. **Release — Brook.** Always before the gate, so his docs are reviewed. `strawhats worktree brook`, then ONE spawn of **brook** in `release` mode: docs and changelog the change affects, `RUN/PR.md`, then `strawhats merge brook` (exit 3: `git merge <crew-branch>`, resolve, retry). `PR.md` is line 1 the title (72 characters max), a blank line, then Summary, Changes, How it was verified, Review, Risks, and `Built by the StrawHats crew.` The gate has not run yet, so "How it was verified" and "Review" start as a placeholder; you fill them in step 8a from Robin's Evidence table and the verdicts.
 
 ## 5. Gate — Robin
-Spawn a **fresh** **robin** every round. Give Robin only: the requirement, `RUN/PLAN.md`, the diff command `git -C <crew worktree> diff <base>...HEAD`, the `strawhats scope` output, and the `REVIEW.md` path. In a rework round, give the open findings plus the diff since the last round, not the full diff. Robin must run the tests and lint herself and return an `## Evidence` table per AC. Nobody else runs the checkup.
+Round N starts at 1; there are at most 3 gate rounds. Run `strawhats board` once. Then record the gate HEAD: `strawhats log luffy "gate N head=<sha>"` (`git -C <crew worktree> rev-parse --short HEAD`).
+Spawn a **fresh** **robin** every round. Give Robin only: the requirement, `RUN/PLAN.md`, N, the diff command, the `strawhats scope` output, and the `REVIEW.md` path. Round 1: `git -C <crew worktree> diff <base>...HEAD`. Rework rounds: the open findings plus the diff since the last round, `git -C <crew worktree> diff <sha>...HEAD` with the `<sha>` logged for the previous round, not the full diff. Robin must run the tests and lint herself and return an `## Evidence` table per AC. Nobody else runs the checkup. You read that Evidence table in REVIEW.md to judge every AC.
 
 ## 6. Final cut — Zoro
-The final cut runs only after Robin APPROVE. If Robin says REQUEST CHANGES, skip Zoro and go to step 7. Otherwise spawn a fresh **zoro** in `final` mode with Robin's inputs plus her report.
+The final cut runs only after Robin APPROVE. If Robin says REQUEST CHANGES, skip Zoro and go to step 7. Otherwise spawn a fresh **zoro** in `final` mode with Robin's inputs, N, and her report.
 
 ## 7. Decide (round N, gate rework: 3 rounds)
 **Pass** only when all hold:
@@ -78,24 +79,21 @@ The **rework loop**, if N < 3:
 1. Group the open findings by owner (whose slice owns the file; Chopper's tests count on a bugfix).
 2. `strawhats worktree <owner>` to sync each branch with the crew branch.
 3. Spawn each owner fresh with their findings to fix and commit. The partner does a quick pair check. Run `strawhats scope`; the devs (and Chopper) combine with `strawhats merge <self>`.
-4. `strawhats log luffy "round N+1"`, then back to step 5 with the diff since the last round.
+4. N becomes N+1, then back to step 5 (it records the new gate HEAD and passes the diff since the last round).
 
-You may overrule a MAJOR finding only by writing a DECISION with evidence. You may never overrule a failing test or a security finding. If round 3 still fails, go to **9b**.
+You may overrule a MAJOR finding only by writing a DECISION with evidence. You may never overrule a failing test or a security finding. If round 3 still fails, go to **8b**.
 
-## 8. Docs and PR.md — Brook
-`strawhats worktree brook`, then spawn **brook** in `release` mode. Brook updates the docs and changelog the change affects, commits, writes `RUN/PR.md` (line 1 the title, 72 characters max, a blank line, then Summary, Changes, How it was verified (Robin's Evidence), Review (Robin's and Zoro's verdicts), Risks, and `Built by the StrawHats crew.`) and runs `strawhats merge brook`.
-
-## 9a. Finish — success
-1. The PR opens only after Robin APPROVE, no BLOCKING from Zoro, and `PR.md` exists. Devs never open PRs. Unless `--local` was given, run `strawhats pr`.
+## 8a. Finish — success
+1. Fill the two placeholder sections of `PR.md` (How it was verified, Review) from Robin's Evidence and the final verdicts. The PR opens only after Robin APPROVE, no BLOCKING from Zoro, and `PR.md` exists. Devs never open PRs. Unless `--local` was given, run `strawhats pr`.
 2. If it fails because there is no remote, gh is missing, or gh is not logged in, run `strawhats state done-local` and remember why.
-3. Go to 10.
+3. Go to 9.
 
-## 9b. Finish — escalation
+## 8b. Finish — escalation
 1. Write `RUN/ESCALATION.md`: what was built, what still fails (with evidence), what the crew tried, 2–3 options with your recommendation, and what you need from the user.
 2. Run `strawhats state escalated "<one line>"`.
-3. Go to 10. No PR is opened.
+3. Go to 9. No PR is opened.
 
-## 10. Log Pose — retro, then cleanup
+## 9. Log Pose — retro, then cleanup
 1. `strawhats learn-start` prints a worktree of the crew's own repo. Spawn **brook** in `retro` mode with that path and `RUN/` (PLAN, DISCUSSION, REVIEW, STATUS, TASKS). Brook:
    - asks each member's view through the run files (Brook does not need to spawn them)
    - records estimated vs actual time per member from TASKS.md
@@ -105,7 +103,7 @@ You may overrule a MAJOR finding only by writing a DECISION with evidence. You m
 2. Run `strawhats learn-finish`. It opens a PR to the crew repo, or keeps a local branch.
 3. Run `strawhats finish` to remove the run's worktrees. The branches are kept.
 
-## 11. Report to your buddy
+## 10. Report to your buddy
 At most 8 lines, in Luffy's voice:
 - the outcome: PR URL, done-local with the branch name, or escalated with the path to ESCALATION.md
 - what was built

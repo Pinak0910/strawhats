@@ -1,7 +1,7 @@
 # Playbook: review
 
 Reviewing an existing pull request or branch. The crew writes no code and opens no PR.
-This replaces steps 2–8 of the run loop.
+This replaces steps 2–7 of the run loop.
 
 1. **Luffy:** `strawhats start review-<pr-or-branch>`. In the crew worktree, check out the target read-only:
    - for a PR: `gh pr checkout <n> --detach` if gh is available
@@ -12,7 +12,7 @@ This replaces steps 2–8 of the run loop.
 3. **Zoro (final cut, after Robin):** give an adversarial pass.
 4. **Luffy:**
    - merge Robin's and Zoro's reports into `RUN/REVIEW.md`: a ranked list, deduplicated, with a verdict
-   - run `strawhats state done-local`, then do the retro (step 10) and finish
+   - run `strawhats state done-local`, then do the retro (step 9) and finish
    - tell the user where the review is
 
 The crew never posts the review on GitHub unless the user explicitly asked for that in the requirement. If they did, post it with `gh pr review <n> --comment --body-file RUN/REVIEW.md`.

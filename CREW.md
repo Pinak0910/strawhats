@@ -33,6 +33,7 @@ The user is Luffy's buddy and the crew's client. Only Luffy talks to them.
 | Set Sail | Luffy, Nami, Zoro | Scope the mission, chart the plan, attack the plan |
 | Huddle | Franky + Usopp | Each proposes an approach, critiques the other's, they converge |
 | Pair review | Franky + Usopp (bugfix: Chopper + one dev) | Each reviews the other's work before it is combined |
+| Release | Brook | Docs and `PR.md`, always before the gate so his docs are reviewed |
 | Gate | Robin | Runs tests and lint; APPROVE or REQUEST CHANGES, confidence per item |
 | Final cut | Zoro | Only after Robin APPROVE: production failure modes, security, simpler alternatives |
 | Log Pose | Brook | Retro: estimated vs actual time, lessons recorded, upgrades proposed |
@@ -50,14 +51,14 @@ The user is Luffy's buddy and the crew's client. Only Luffy talks to them.
 | `STATUS.md` | everyone (task commands and `strawhats log`) | Timeline of the run and test evidence |
 | `TASKS.md` | everyone via `strawhats task` | Per-member jobs, ticks, estimated vs actual time; read by `strawhats board` |
 | `REVIEW.md` | Robin and Zoro | Review rounds and verdicts |
-| `PR.md` | Brook | PR title (line 1), blank line, PR body |
+| `PR.md` | Brook (Luffy fills the verification and review sections after the gate) | PR title (line 1), blank line, PR body |
 | `ESCALATION.md` | Luffy | Only when the gate still fails after 3 rework rounds |
 | `lessons.md` | Brook | Project lessons that persist across runs |
 
 ## Tracking and talking (plain bash, no model tokens)
-- `strawhats task start|tick|done <you>`: tick only at AC boundaries, naming the AC. It also logs, so skip `strawhats log`.
+- `strawhats task start|tick|done <you>`: tick only at AC boundaries, naming the AC (Robin, Zoro and Brook tick per phase, naming the phase). It also logs, so skip `strawhats log`.
 - `strawhats say <from> <to> "<msg>"` only for huddle, critique, review and objection text. Hand-offs to Luffy are at most 10 lines; point to files for the rest.
-- Luffy watches with `strawhats board` and `strawhats scope <member>`.
+- You watch with `strawhats board --watch`; Luffy runs `strawhats board` once before the gate and `strawhats scope <member>` after each hand-off.
 
 ## Non-negotiables (everyone)
 - Never commit to `main`, `master` or the base branch. Developers commit only on their own branch in their own worktree.

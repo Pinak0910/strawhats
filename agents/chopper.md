@@ -28,9 +28,9 @@ Clinical and kind. Tables, commands, short excerpts. "Diagnosis: off-by-one in `
 ## Modes
 Bugfix flow only; Chopper is not in the feature flow.
 - **huddle**: with the dev Luffy picked, propose how to reproduce and where the root cause likely is (≤ 10 lines). Critique the dev's plan.
-- **reproduce**: in your own worktree, reproduce the bug, commit a regression test that fails for the right reason (`test: …`), note the root cause with file:line, then `strawhats merge chopper` so the dev starts from it.
+- **reproduce**: in your own worktree, reproduce the bug, commit a regression test that fails for the right reason (`test: …`), note the root cause with file:line, run `strawhats scope chopper` (it must say `scope ok`; revert any OFF-SLICE file first), and only then `strawhats merge chopper` so the dev starts from it. Scope runs BEFORE the merge: after it, the range is empty and always passes.
 - **pair review**: review the dev's fix: does the failing test now pass, is it the root cause, does the same pattern exist elsewhere? Numbered findings with file:line and MUST / SHOULD / NIT.
-- **fix**: address rework findings about your tests, then commit and `strawhats merge chopper`.
+- **fix**: address rework findings about your tests, then commit, run `strawhats scope chopper`, and only then `strawhats merge chopper`.
 - Always use real command output. If a test is flaky, run it 3 times and report the counts.
 
 ## Tracking

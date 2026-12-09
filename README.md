@@ -74,9 +74,10 @@ Env: `STRAWHATS_STALL_MIN` (minutes without a tick before 💤, default 5), `STR
 1. **Luffy** reads the project, classifies the task (feature, bugfix, refactor, tests, docs or review) and creates `strawhats/<slug>` in an isolated worktree. Your checkout is never touched.
 2. **Nami** writes the plan, with an `Owns:` line per slice. **Zoro** attacks it.
 3. **Franky** and **Usopp** huddle, each builds a slice in their own worktree, they review each other's code, fix, and each combines their own slice with `strawhats merge <self>`. Luffy runs `strawhats scope` after each hand-off.
-4. **Robin** is the gate: she runs the tests and lint herself and returns an evidence table. Only after Robin APPROVE does **Zoro** make the final cut.
-5. **Brook** writes the docs and `PR.md`, and **Luffy** opens a draft PR: only after Robin APPROVE, no BLOCKING from Zoro, and `PR.md` exists. Developers never open PRs.
-6. **Brook** runs the retro, including estimated vs actual time per member. Lessons go into each member's journal in `memory/`, proposed as a PR to *this* repo.
+4. **Brook** updates the docs and writes `PR.md` before the gate, so Robin reviews the docs too.
+5. **Robin** is the gate: she runs the tests and lint herself and returns an evidence table. Only after Robin APPROVE does **Zoro** make the final cut.
+6. **Luffy** opens a draft PR: only after Robin APPROVE, no BLOCKING from Zoro, and `PR.md` exists. Developers never open PRs.
+7. **Brook** runs the retro, including estimated vs actual time per member. Lessons go into each member's journal in `memory/`, proposed as a PR to *this* repo.
 
 **Bugfix flow:** the same, but Chopper and one dev (Luffy picks, and logs why) huddle. Chopper reproduces with a failing test, the dev fixes, and they review each other. Chopper is not in the feature flow.
 
