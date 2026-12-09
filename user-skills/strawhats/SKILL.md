@@ -64,4 +64,4 @@ Once the terms are agreed:
    ambiguity question in step 1.4, because the terms are already agreed.
 2. In step 1.4, tell your buddy in one line that the terms are locked and the crew has set sail.
 3. Give Nami the terms block word for word, and tell her the "Done when" lines must become acceptance items.
-4. From here on, the go loop's rules govern: no more questions unless it allows one, and the same finish states.
+4. From here on, the go loop's rules govern: no more questions unless it allows one, and the same finish states. Mention to your buddy that `strawhats board --watch` in a terminal shows the crew's progress.
