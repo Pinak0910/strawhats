@@ -529,6 +529,15 @@ test_z2_stale_run_stops_blocking_stop_guard() {
   rm -f "$SD/.stop-blocks"; stale_run 7
   OUT="$("$REPO/hooks/stop-guard.sh" <<<"$j" 2>&1)"; RC=$?; assert_rc 0
 }
+test_b1_stop_guard_allows_stop_while_member_task_open() {
+  new_repo; local tr="$TMP/transcript.jsonl" j
+  echo 'ran: strawhats start demo' > "$tr"
+  j="$(jq -nc --arg c "$R" --arg t "$tr" '{cwd:$c,transcript_path:$t}')"
+  "$SH" task start usopp "job" --eta 5m --steps 1 >/dev/null
+  OUT="$("$REPO/hooks/stop-guard.sh" <<<"$j" 2>&1)"; RC=$?; assert_rc 0           # a member is mid-task (e.g. a subagent's Stop)
+  "$SH" task done usopp >/dev/null
+  OUT="$("$REPO/hooks/stop-guard.sh" <<<"$j" 2>&1)"; RC=$?; assert_rc 2; assert_has "don't stop yet"   # all done: guard blocks again
+}
 # mtime <file>: epoch mtime, GNU then BSD
 mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
 test_r3_stop_guard_allowed_stop_keeps_heartbeat() {

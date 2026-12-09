@@ -128,7 +128,7 @@ cmd_start() {
   # archive the previous run's files; lessons.md stays (project memory across runs)
   if [[ -f "$SD/SLUG" ]]; then
     local arc="$SD/runs/$(date +%Y%m%d-%H%M%S)-$(cat "$SD/SLUG")"; mkdir -p "$arc"
-    for f in PLAN.md DISCUSSION.md STATUS.md TASKS.md REVIEW.md PR.md ESCALATION.md STATE SLUG BRANCH BASE .stop-blocks; do
+    for f in PLAN.md DISCUSSION.md STATUS.md TASKS.md REVIEW.md PR.md ESCALATION.md STATE SLUG BRANCH BASE .stop-blocks .stop-guard.log; do
       [[ -f "$SD/$f" ]] && mv "$SD/$f" "$arc/"; done
   fi
   has_origin "$MAIN" && { git -C "$MAIN" fetch origin --quiet || info "fetch failed; using local refs"; }
@@ -270,12 +270,24 @@ cmd_doctor() {
   for c in git claude; do command -v "$c" >/dev/null && echo "ok   $c" || { echo "MISS $c"; ok=0; }; done
   command -v gh >/dev/null && { gh auth status >/dev/null 2>&1 && echo "ok   gh (logged in)" || echo "warn gh not logged in: runs finish locally, no PR"; } || echo "warn gh missing: runs finish locally, no PR"
   command -v jq >/dev/null && echo "ok   jq" || echo "warn jq missing: stop guard falls back to python3"
-  local cache; cache="$(ls -dt "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/strawhats/strawhats/*/ 2>/dev/null | head -1 || true)"
+  local cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" ip cache=""
+  ip="$cfg/plugins/installed_plugins.json"
+  if [[ -f "$ip" ]]; then
+    if command -v jq >/dev/null; then
+      cache="$(jq -r '(.plugins["strawhats@strawhats"] // []) as $e | (([$e[] | select(.scope=="user")] | last) // ($e | last) // {}) | .installPath // empty' "$ip" 2>/dev/null || true)"
+    else
+      cache="$(python3 -c 'import json,sys
+e=json.load(open(sys.argv[1])).get("plugins",{}).get("strawhats@strawhats",[])
+u=[x for x in e if x.get("scope")=="user"]
+x=(u or e or [{}])[-1]
+print(x.get("installPath",""))' "$ip" 2>/dev/null || true)"
+    fi
+  fi
   if [[ -n "$cache" && -d "$cache/hooks" ]]; then      # the plugin cache only changes on install.sh / plugin update
-    local sum='(cd "$1/hooks" && find . -type f | sort | xargs cat | cksum)'
+    local sum='(cd "$1/hooks" && find . -type f | sort | xargs -r cat | cksum)'
     if [[ "$(bash -c "$sum" _ "$cache")" == "$(bash -c "$sum" _ "$ROOT")" ]]; then echo "ok   plugin cache hooks match this clone"
     else echo "warn plugin cache hooks differ from this clone (guards may be stale): re-run $ROOT/install.sh"; fi
-  fi
+  else echo "ok   plugin cache: not located"; fi
   echo "home $ROOT"; (( ok ))
 }
 
