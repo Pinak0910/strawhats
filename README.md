@@ -33,6 +33,8 @@ git clone <your-strawhats-repo-url> ~/strawhats
 strawhats doctor
 ```
 
+After pulling crew updates, re-run `install.sh`; otherwise the plugin cache (hooks, agents, skills) stays old. `strawhats doctor` warns about this.
+
 `install.sh` does four things:
 - records the clone as the crew home
 - links `strawhats` into `~/.local/bin`
@@ -50,7 +52,7 @@ It is safe to re-run.
 | Without pushing or opening a PR | `/strawhats:go --local "<requirement>"` |
 | From any terminal (headless) | `strawhats go "<requirement>"` |
 | Check a run | `strawhats status` |
-| Watch progress (no tokens) | `strawhats board` (or `strawhats board --watch`) |
+| Watch progress (no model tokens) | `strawhats board` (or `strawhats board --watch`) |
 
 Always quote the headless requirement: `strawhats "<requirement>"`.
 
@@ -58,7 +60,7 @@ Headless runs use `--permission-mode acceptEdits` with an allowlist of git, gh a
 tools. Add more tools with `STRAWHATS_EXTRA_TOOLS="Bash(docker:*)"`. The model defaults to opus; set
 `STRAWHATS_MODEL` to change it. Every member, headless Luffy included, runs at `effort: medium`; `STRAWHATS_EFFORT` overrides it for headless runs.
 
-### Progress, logs and drift (plain bash, no model tokens)
+### Progress, logs and drift (plain bash, zero model tokens for the CLI itself; each member call is still one turn)
 
 | Command | What it does |
 |---|---|
@@ -91,7 +93,7 @@ Run files live in `<project>/.strawhats/`. It is excluded from git through `.git
 
 - Never commits to main, master or the base branch. Developers commit only on their own branch.
 - Protected branches (`STRAWHATS_PROTECTED`, default main master dev develop qa test demo, plus the run's base): the CLI refuses any merge or push into them, and the `guard-git` PreToolUse hook denies raw `git push` to them and any `gh pr merge`. Crew-internal branch combining stays allowed.
-- `guard-git` is best effort: it blocks plain `git push` to protected branches and `gh pr merge` during an active run, and never affects other repos, but it can't parse every shell trick, so the rule still binds every member. Clear a stale run with `strawhats state aborted`.
+- `guard-git` is best effort: it blocks plain `git push` to protected branches and `gh pr merge` during an active run, and never affects other repos, but it can't parse every shell trick, so the rule still binds every member. A run counts as active only while it is running or waiting and `STATUS.md` was touched within `STRAWHATS_STALE_HOURS` (default 6), so a crashed run stops counting by itself; `strawhats active` prints the verdict the hooks and `go` use. Only you can run `strawhats state aborted` to clear a run by hand; it is refused in headless runs.
 - `STRAWHATS_AUTO_MERGE` is reserved and does nothing yet. Nothing ever auto-merges.
 - The only outward action is the final push and draft PR, and only after every gate passes.
 - Robin and Zoro are read-only on code; their only write is the append to `REVIEW.md`. Tests are never weakened to get a green run.

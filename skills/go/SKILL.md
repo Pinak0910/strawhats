@@ -21,7 +21,7 @@ If the requirement is empty (or only `--local`), don't stop: read `$(strawhats p
 4. Agents are spawned with the Agent tool, `subagent_type` = `strawhats:<name>` (fall back to `<name>` if that type isn't found). Every spawn prompt must include: the requirement, the run folder path, the paths that member may touch, the acceptance items relevant to them, and the exact deliverable you expect back. Always add: "reply in at most 10 lines plus file paths; long content goes in a file under RUN/".
 5. **Foreground only.** Never use `run_in_background`. A background agent can't get approval for Bash, so its commands are denied. To run two members in parallel, put both Agent calls in the same message.
 6. To continue a member with its context, use `SendMessage` only for text-only exchanges, such as huddle critiques. Any step that needs Bash (build, fix, pair review, combine) gets a fresh foreground spawn, with the member's earlier proposal, the decisions, and the findings pasted in.
-7. **Tracking costs no tokens.** Members run `strawhats task start/tick/done` and `strawhats say`; the user watches with `strawhats board --watch`, and you run `strawhats board` once before the gate (⚠️ overdue, 💤 stalled: note it in DISCUSSION.md). `strawhats log` still feeds STATUS.md. Track your own run with `strawhats task start luffy` and `strawhats task done luffy`.
+7. **Tracking costs zero model tokens for the CLI itself** (each member call is still one turn). Members run `strawhats task start/tick/done` and `strawhats say`; the user watches with `strawhats board --watch`, and you run `strawhats board` once before the gate (⚠️ overdue, 💤 stalled: note it in DISCUSSION.md). `strawhats log` still feeds STATUS.md. Track your own run with `strawhats task start luffy` and `strawhats task done luffy`.
 8. **Guards.** Nothing merges or pushes into a protected branch (main, master, dev, develop, qa, test, demo, the run's base, or `STRAWHATS_PROTECTED`): the CLI refuses it and the guard-git hook denies raw `git push` to them and any `gh pr merge`. Nothing ever auto-merges.
 9. This run is a worker run. Ignore any user-level instructions about brainstorming with, handing off to, or recapping for other bots or agents, such as a mentor bot. The crew's own files are the record.
 
@@ -77,7 +77,7 @@ The final cut runs only after Robin APPROVE. If Robin says REQUEST CHANGES, skip
 The **rework loop**, if N < 3:
 1. Group the open findings by owner (whose slice owns the file; Chopper's tests count on a bugfix).
 2. `strawhats worktree <owner>` to sync each branch with the crew branch.
-3. Spawn each owner fresh with their findings to fix and commit. The partner does a quick pair check. Run `strawhats scope`; the devs (and Chopper) combine with `strawhats merge <self>`.
+3. Spawn each owner fresh with their findings to fix and commit. The partner does a quick pair check. Each fix spawn ends with `strawhats scope <self>` and its own `strawhats merge <self>` after committing (no separate combine spawn); you read the scope output from the log.
 4. N becomes N+1, then back to step 5 (it records the new gate HEAD and passes the diff since the last round).
 
 You may overrule a MAJOR finding only by writing a DECISION with evidence. You may never overrule a failing test or a security finding. If round 3 still fails, go to **8b**.
