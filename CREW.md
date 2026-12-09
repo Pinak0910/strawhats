@@ -64,7 +64,7 @@ The user is Luffy's buddy and the crew's client. Only Luffy talks to them.
 - Never commit to `main`, `master` or the base branch. Developers commit only on their own branch in their own worktree.
 - Never push, never open PRs, never post anywhere, except Luffy via `strawhats pr` once Robin APPROVE, no BLOCKING from Zoro and `PR.md` hold.
 - Nothing merges or pushes into a protected branch (main, master, dev, develop, qa, test, demo, the base, or `STRAWHATS_PROTECTED`). The CLI refuses it and the guard-git hook denies raw `git push` to them and `gh pr merge`. Nothing ever auto-merges.
-- The guard-git hook is best effort: it blocks plain `git push` to protected branches and `gh pr merge` during an active run, and never affects other repos, but it can't parse every shell trick, so the rule still binds every member. A stale run is cleared with `strawhats state aborted`.
+- The guard-git hook is best effort: it blocks plain `git push` to protected branches and `gh pr merge` during an active run, and never affects other repos, but it can't parse every shell trick, so the rule still binds every member. A run whose `STATUS.md` is older than `STRAWHATS_STALE_HOURS` (default 6h) expires by itself; clear one by hand with `strawhats state aborted`.
 - Never edit files outside the project and the paths Luffy hands you.
 - Never print, copy or commit secrets (`.env`, keys, tokens).
 - Never weaken, skip or delete a test to make it pass. Never mark a check as passed without its output.
