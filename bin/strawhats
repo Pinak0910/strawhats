@@ -6,13 +6,25 @@
 #   strawhats go [--local] "<req>"       same, explicit form (--local: finish without push/PR)
 #   strawhats start <slug> [--base B] [--branch NAME] [--init]
 #   strawhats worktree <member>          create/sync a developer worktree, prints its path
-#   strawhats merge <member>             merge a developer's branch into the crew branch
+#   strawhats merge <member>             merge a member's branch into the crew branch (never into a protected branch)
 #   strawhats log <member> "<message>"   append a line to .strawhats/STATUS.md
+#   strawhats task start <member> "<job>" --eta <N>m [--steps <N>]   start a tracked task (TASKS.md + STATUS.md)
+#   strawhats task tick <member> "AC-x: note" [--eta <N>m]           one tick per finished AC (at most --steps)
+#   strawhats task done <member>         close the task; records actual vs estimated minutes
+#   strawhats say <from> <to> "<msg>"    signed, timestamped entry in DISCUSSION.md (max 10 lines)
+#   strawhats board [--watch]            per-member progress, overdue/stalled flags, last 5 log lines
+#   strawhats scope <franky|usopp|chopper>  files changed outside the member's slice (Owns: in PLAN.md)
+#   strawhats is-protected <ref>         exit 0 if the branch is protected (STRAWHATS_PROTECTED), 1 if not
 #   strawhats state <running|waiting|escalated|done-local|aborted> ["note"]
 #   strawhats pr [--ready]               push the crew branch and open a (draft) PR from .strawhats/PR.md
 #   strawhats finish                     remove run worktrees (branches are kept)
 #   strawhats learn-start | learn-finish Brook's retro: propose journal updates as a PR to the crew repo
 #   strawhats status | path | doctor
+#
+# env: STRAWHATS_PROTECTED (branches nothing may merge/push into; default main master dev develop qa test demo + the run's base)
+#      STRAWHATS_AUTO_MERGE (reserved, off, does nothing) · STRAWHATS_EFFORT (default medium) · STRAWHATS_MODEL (default opus)
+#      STRAWHATS_STALL_MIN (board: minutes without a tick before a member is flagged stalled, default 5)
+#      STRAWHATS_BOARD_INTERVAL (board --watch refresh seconds, default 5)
 set -euo pipefail
 
 # Crew home = the git clone (journals and lessons live there). The plugin's cached copy may also
@@ -41,6 +53,26 @@ default_branch() {
 has_origin() { git -C "$1" remote get-url origin >/dev/null 2>&1; }
 base_ref()   { if git -C "$1" rev-parse --verify -q "origin/$2" >/dev/null; then echo "origin/$2"; else echo "$2"; fi; }
 now()        { date '+%F %T'; }
+MEMBERS="luffy nami zoro franky usopp robin brook chopper"
+member() {   # validate a member name, print it normalised
+  local m; m="$(slugify "${1:-}")"
+  [[ " $MEMBERS " == *" $m "* ]] || die "unknown member: '${1:-}' (one of: $MEMBERS)"
+  echo "$m"
+}
+
+# ---------- protected branches (defined once; the CLI and hooks/guard-git.sh both ask here) ----------
+is_protected() {
+  local ref="${1#+}" list p pats; ref="${ref#refs/heads/}"
+  list="${STRAWHATS_PROTECTED:-main master dev develop qa test demo}"
+  if in_git && [[ -f "$(main_dir)/.strawhats/BASE" ]]; then list="$list $(cat "$(main_dir)/.strawhats/BASE")"; fi
+  read -r -a pats <<< "${list//,/ }"      # read, not for-in: no filename expansion of globs
+  for p in "${pats[@]}"; do [[ "$ref" == $p ]] && return 0; done
+  return 1
+}
+guard_target() { is_protected "$1" && die "refusing: '$1' is protected (nothing is merged or pushed into it by the crew)"; return 0; }
+auto_merge_note() {
+  case "${STRAWHATS_AUTO_MERGE:-}" in ""|0|off|OFF|no) ;; *) info "auto-merge is reserved and not implemented; nothing was auto-merged";; esac
+}
 
 cmd_log() {
   ctx; local who="${1:?member}"; shift
@@ -72,16 +104,18 @@ cmd_start() {
   if [[ -f "$SD/STATE" ]] && [[ "$(head -1 "$SD/STATE")" =~ ^(running|waiting)$ ]]; then
     die "a run is already active ($(cat "$SD/SLUG")). Finish it, or: strawhats state aborted && strawhats finish"
   fi
-  # archive the previous run's files; lessons.md stays (project memory across runs)
-  if [[ -f "$SD/SLUG" ]]; then
-    local arc="$SD/runs/$(date +%Y%m%d-%H%M%S)-$(cat "$SD/SLUG")"; mkdir -p "$arc"
-    for f in PLAN.md DISCUSSION.md STATUS.md REVIEW.md PR.md ESCALATION.md STATE SLUG BRANCH BASE .stop-blocks; do
-      [[ -f "$SD/$f" ]] && mv "$SD/$f" "$arc/"; done
-  fi
   [[ -n "$base" ]] || base="$(default_branch "$MAIN")"
   [[ -n "$branch" ]] || branch="strawhats/$slug"
   git check-ref-format --branch "$branch" >/dev/null || die "invalid branch name: $branch"
-  [[ "$branch" != "$base" && "$branch" != main && "$branch" != master ]] || die "refusing to work on '$branch'"
+  # refuse before anything is archived or created
+  [[ "$branch" != "$base" ]] || die "refusing: '$branch' is protected (it is the base branch)"
+  guard_target "$branch"
+  # archive the previous run's files; lessons.md stays (project memory across runs)
+  if [[ -f "$SD/SLUG" ]]; then
+    local arc="$SD/runs/$(date +%Y%m%d-%H%M%S)-$(cat "$SD/SLUG")"; mkdir -p "$arc"
+    for f in PLAN.md DISCUSSION.md STATUS.md TASKS.md REVIEW.md PR.md ESCALATION.md STATE SLUG BRANCH BASE .stop-blocks; do
+      [[ -f "$SD/$f" ]] && mv "$SD/$f" "$arc/"; done
+  fi
   has_origin "$MAIN" && { git -C "$MAIN" fetch origin --quiet || info "fetch failed; using local refs"; }
   local wt="$SD/wt/crew"
   if [[ -d "$wt" ]]; then git -C "$MAIN" worktree remove --force "$wt" 2>/dev/null || rm -rf "$wt"; git -C "$MAIN" worktree prune; fi
@@ -121,15 +155,16 @@ cmd_worktree() {
 
 cmd_merge() {
   ctx; local m; m="$(slugify "${1:?member name}")"; local b="$BRANCH--$m"
+  guard_target "$BRANCH"; auto_merge_note
   git -C "$MAIN" show-ref --verify --quiet "refs/heads/$b" || die "no branch $b"
   [[ -z "$(git -C "$SD/wt/$m" status --porcelain 2>/dev/null)" ]] || die "$m has uncommitted changes in $SD/wt/$m; they must commit first"
   [[ -z "$(git -C "$CREW_WT" status --porcelain)" ]] || die "crew worktree has uncommitted changes"
   if git -C "$CREW_WT" merge --no-ff --no-edit -q -m "merge: $m's slice" "$b" >/dev/null 2>&1; then
-    cmd_log luffy "merged $m's slice into $BRANCH"; echo "merged $b into $BRANCH"
+    cmd_log "$m" "merged $m's slice into $BRANCH"; echo "merged $b into $BRANCH"
   else
     local files; files="$(git -C "$CREW_WT" diff --name-only --diff-filter=U | tr '\n' ' ')"
     git -C "$CREW_WT" merge --abort 2>/dev/null || true
-    cmd_log luffy "merge conflict merging $m: $files"
+    cmd_log "$m" "merge conflict merging $m: $files"
     echo "CONFLICT in: $files" >&2
     echo "Ask $m to run 'git merge $BRANCH' inside $SD/wt/$m, resolve, commit, then merge again." >&2
     exit 3
@@ -138,6 +173,7 @@ cmd_merge() {
 
 cmd_pr() {
   ctx; local draft="--draft"; [[ "${1:-}" == --ready ]] && draft=""
+  guard_target "$BRANCH"; auto_merge_note     # the pushed ref, never the PR's base
   [[ -z "$(git -C "$CREW_WT" status --porcelain)" ]] || die "crew worktree has uncommitted changes; commit them first"
   has_origin "$MAIN" || die "no 'origin' remote; finish locally with: strawhats state done-local"
   command -v gh >/dev/null || die "gh is not installed; finish locally with: strawhats state done-local"
@@ -219,7 +255,163 @@ cmd_doctor() {
   echo "home $ROOT"; (( ok ))
 }
 
+# ---------- tracking: task / say / board (plain bash, no model tokens) ----------
+declare -A T_JOB T_ETA T_STEPS T_TICKS T_START T_LAST T_DONE T_ACT
+T_ORDER=()
+# task_row <member> <event> <detail>: one TASKS.md row (the caller has already turned | and newlines into / and a space)
+task_row() {
+  local d="$3"
+  [[ -f "$SD/TASKS.md" ]] || printf '# Tasks — %s\n\n| epoch | time | member | event | detail |\n|---|---|---|---|---|\n' "$SLUG" > "$SD/TASKS.md"
+  printf '| %s | %s | %s | %s | %s |\n' "$(date +%s)" "$(now)" "$1" "$2" "$d" >> "$SD/TASKS.md"
+}
+# tasks_load: replay TASKS.md; the latest start per member wins, later ticks/done rows apply to it
+tasks_load() {
+  T_JOB=(); T_ETA=(); T_STEPS=(); T_TICKS=(); T_START=(); T_LAST=(); T_DONE=(); T_ACT=(); T_ORDER=()
+  [[ -f "$SD/TASKS.md" ]] || return 0
+  local _ ep who ev det re_start='^eta=([0-9]+)m steps=([0-9]+) job=(.*)$' re_eta='^eta=([0-9]+)m '
+  while IFS='|' read -r _ ep _ who ev det _; do
+    ep="${ep// /}"; who="${who// /}"; ev="${ev// /}"; det="${det# }"; det="${det% }"
+    [[ "$ep" =~ ^[0-9]+$ ]] || continue
+    case "$ev" in
+      start)
+        [[ -n "${T_START[$who]:-}" ]] || T_ORDER+=("$who")
+        T_START[$who]=$ep; T_LAST[$who]=$ep; T_TICKS[$who]=0; T_DONE[$who]=0; T_ACT[$who]=""
+        if [[ "$det" =~ $re_start ]]; then T_ETA[$who]=${BASH_REMATCH[1]}; T_STEPS[$who]=${BASH_REMATCH[2]}; T_JOB[$who]=${BASH_REMATCH[3]}
+        else T_ETA[$who]=0; T_STEPS[$who]=1; T_JOB[$who]=$det; fi;;
+      tick)
+        [[ -n "${T_START[$who]:-}" ]] || continue
+        T_TICKS[$who]=$(( ${T_TICKS[$who]} + 1 )); T_LAST[$who]=$ep
+        if [[ "$det" =~ $re_eta ]]; then T_ETA[$who]=${BASH_REMATCH[1]}; fi;;
+      done)
+        [[ -n "${T_START[$who]:-}" ]] || continue
+        T_DONE[$who]=1; T_ACT[$who]=$det;;
+    esac
+  done < "$SD/TASKS.md"
+  return 0
+}
+
+cmd_task() {
+  local sub="${1:-}"; shift || true
+  case "$sub" in start|tick|done) ;; *) die "usage: strawhats task start|tick|done <member> ... (see: strawhats --help)";; esac
+  ctx; local m; m="$(member "${1:-}")"; shift
+  tasks_load
+  local eta="" steps=1 text="" eta_given=0
+  if [[ "$sub" != done ]]; then
+    text="${1:-}"; [[ -n "$text" && "$text" != --* ]] || die "usage: strawhats task $sub $m \"<${sub/start/job}${sub/tick/AC-x: note}>\" ..."
+    shift; text="${text//|//}"; text="${text//$'\n'/ }"
+    while (( $# )); do case "$1" in
+      --eta) eta="${2:-}"; eta_given=1; shift $(( $# > 1 ? 2 : 1 ));;
+      --steps) steps="${2:-}"; shift $(( $# > 1 ? 2 : 1 ));;
+      *) die "unexpected argument: $1";; esac; done
+    eta="${eta%m}"
+    if (( eta_given )); then   # 10# so 08 is eight, not a bad octal number
+      [[ "$eta" =~ ^[0-9]{1,6}$ ]] && eta=$((10#$eta)) && (( eta > 0 )) || die "--eta wants minutes like 20m (a positive number)"
+    fi
+    [[ "$steps" =~ ^[0-9]{1,6}$ ]] && steps=$((10#$steps)) && (( steps > 0 )) || die "--steps wants a positive number"
+  fi
+  case "$sub" in
+    start)
+      (( eta_given )) || die "--eta <N>m is required (your estimate in minutes, e.g. --eta 20m)"
+      task_row "$m" start "eta=${eta}m steps=$steps job=$text"
+      cmd_log "$m" "task start: $text (eta ${eta}m, $steps steps)";;
+    tick)
+      [[ -n "${T_START[$m]:-}" && "${T_DONE[$m]}" == 0 ]] || die "no active task for $m (start one: strawhats task start $m \"<job>\" --eta <N>m)"
+      (( ${T_TICKS[$m]} < ${T_STEPS[$m]} )) || die "tick refused: $m already ticked all ${T_STEPS[$m]} steps (ticks mark AC boundaries; finish with: strawhats task done $m)"
+      task_row "$m" tick "${eta:+eta=${eta}m }$text"
+      cmd_log "$m" "tick $(( ${T_TICKS[$m]} + 1 ))/${T_STEPS[$m]}: $text";;
+    done)
+      [[ -n "${T_START[$m]:-}" && "${T_DONE[$m]}" == 0 ]] || die "no active task for $m (nothing to finish)"
+      local res; res="actual=$(( ($(date +%s) - ${T_START[$m]}) / 60 ))m est=${T_ETA[$m]}m"
+      task_row "$m" done "$res"
+      cmd_log "$m" "task done: $res";;
+  esac
+}
+
+cmd_say() {
+  ctx; local from to msg="${3:-}" nl lines entry
+  from="$(member "${1:-}")"; if [[ "${2:-}" == all ]]; then to=all; else to="$(member "${2:-}")"; fi
+  while [[ "$msg" == *$'\n' ]]; do msg="${msg%$'\n'}"; done
+  [[ -n "$msg" ]] || die "usage: strawhats say <from> <to> \"<message>\""
+  nl="${msg//[^$'\n']/}"; lines=$(( ${#nl} + 1 ))
+  (( lines <= 10 )) || die "message is $lines lines (max 10): write it to a file and pass the path"
+  printf -v entry '\n**%s → %s** `%s`\n\n%s\n\n— %s\n' "${from^}" "${to^}" "$(now)" "$msg" "${from^}"
+  printf '%s' "$entry" >> "$SD/DISCUSSION.md"
+}
+
+board_render() {
+  tasks_load
+  local now_s stall m bar f n steps elapsed eta flags phase="" state; now_s="$(date +%s)"
+  stall="${STRAWHATS_STALL_MIN:-5}"; [[ "$stall" =~ ^[0-9]+$ ]] || stall=5
+  for m in "${T_ORDER[@]}"; do [[ "${T_DONE[$m]}" == 1 ]] || phase+="${phase:+; }$m: ${T_JOB[$m]}"; done
+  [[ -n "$phase" ]] || phase="${T_ORDER[0]:+all tasks done}"; phase="${phase:-idle}"
+  state="$(head -1 "$SD/STATE" 2>/dev/null)"
+  printf 'StrawHats board — %s   state: %s   %s\nphase: %s\n\n' "$SLUG" "${state:-unknown}" "$(now)" "$phase"
+  if (( ${#T_ORDER[@]} == 0 )); then echo "(no tasks yet)"; fi
+  for m in "${T_ORDER[@]}"; do
+    steps="${T_STEPS[$m]}"; n="${T_TICKS[$m]}"; eta="${T_ETA[$m]}"; flags=""
+    elapsed=$(( (now_s - ${T_START[$m]}) / 60 ))
+    if [[ "${T_DONE[$m]}" == 1 ]]; then f=10; flags="done ${T_ACT[$m]}"
+    else
+      f=$(( n * 10 / steps )); (( f <= 10 )) || f=10
+      (( now_s - ${T_START[$m]} > eta * 60 )) && flags+="⚠️ overdue "
+      (( now_s - ${T_LAST[$m]} > stall * 60 )) && flags+="💤 stalled "
+    fi
+    bar="$(printf '%*s' "$f" '' | tr ' ' '#')$(printf '%*s' $(( 10 - f )) '' | tr ' ' '-')"
+    printf '%-8s [%s] %d/%d  %dm/%dm  %s\n' "$m" "$bar" "$n" "$steps" "$elapsed" "$eta" "${flags% }"
+  done
+  printf '\nlast 5 log lines:\n'
+  grep '^- ' "$SD/STATUS.md" 2>/dev/null | tail -n 5 || true
+}
+
+cmd_board() {
+  local watch=0 interval="${STRAWHATS_BOARD_INTERVAL:-5}" spid=""
+  case "${1:-}" in "") ;; --watch) watch=1;; *) die "usage: strawhats board [--watch]";; esac
+  [[ "$interval" =~ ^[0-9]+$ ]] && (( interval > 0 )) || interval=5
+  ctx
+  (( watch )) || { board_render; return; }
+  trap 'kill "$spid" 2>/dev/null; exit 0' INT TERM
+  while :; do
+    if [[ -t 1 ]]; then printf '\033[H\033[2J'; else echo "-----"; fi
+    board_render
+    sleep "$interval" & spid=$!
+    wait "$spid" || true
+  done
+}
+
+# ---------- scope: files a dev/Chopper changed outside their slice ----------
+cmd_scope() {
+  local m; m="$(slugify "${1:?usage: strawhats scope <franky|usopp|chopper>}")"
+  case "$m" in franky|usopp|chopper) ;; *) die "scope applies to devs and chopper only";; esac
+  ctx
+  local b="$BRANCH--$m" line in=0 owns="" p f off=0 pats ok
+  git -C "$MAIN" show-ref --verify --quiet "refs/heads/$b" || die "no branch $b"
+  [[ -f "$SD/PLAN.md" ]] || die "no Owns found for $m (no PLAN.md in $SD)"
+  while IFS= read -r line; do
+    if [[ "$line" == '#'* ]]; then
+      [[ "${line,,}" == '###'*"($m)"* ]] && in=1 || in=0; continue
+    fi
+    if (( in )) && [[ "$line" =~ ^[-*[:space:]]*Owns:[*[:space:]]*(.*)$ ]]; then owns="${BASH_REMATCH[1]}"; break; fi
+  done < "$SD/PLAN.md"
+  owns="${owns//\`/}"; read -r -a pats <<< "${owns//,/ }"
+  (( ${#pats[@]} )) || die "no Owns found for $m (expected an 'Owns:' line under '### Slice X ($m)' in $SD/PLAN.md)"
+  # net change since the merge-base with the crew branch: reverted files clear, both sides of a rename count
+  local changed; changed="$(git -C "$MAIN" diff --name-only --no-renames "$BRANCH...$b" | sort -u)"
+  [[ -n "$changed" ]] || { echo "nothing ahead of the crew branch"; return 0; }
+  while IFS= read -r f; do
+    [[ -n "$f" ]] || continue; ok=0
+    for p in "${pats[@]}"; do
+      if [[ "$p" == */ ]]; then [[ "$f" == "$p"* ]] && ok=1
+      elif [[ "$p" == *'*'* ]]; then [[ "$f" == $p ]] && ok=1
+      else [[ "$f" == "$p" ]] && ok=1; fi
+    done
+    (( ok )) || { echo "OFF-SLICE: $f"; off=1; }
+  done <<< "$changed"
+  (( off )) && return 2
+  echo "scope ok"
+}
+
 cmd_go() {
+  [[ "${STRAWHATS_HEADLESS:-}" != 1 ]] || die "nested run refused (already inside a headless crew run)"
   local flags=""; [[ "${1:-}" == --local ]] && { flags="--local "; shift; }
   local req="$*"; [[ -n "$req" ]] || die "usage: strawhats \"<requirement>\""
   command -v claude >/dev/null || die "claude CLI not found"
@@ -234,16 +426,21 @@ cmd_go() {
   # extra tools: STRAWHATS_EXTRA_TOOLS="Bash(docker:*) Bash(bundle:*)"
   if [[ -n "${STRAWHATS_EXTRA_TOOLS:-}" ]]; then read -r -a extra <<< "$STRAWHATS_EXTRA_TOOLS"; tools+=("${extra[@]}"); fi
   STRAWHATS_HEADLESS=1 claude -p "/strawhats:go ${flags}${req}" \
-    --model "${STRAWHATS_MODEL:-opus}" --permission-mode acceptEdits --allowedTools "${tools[@]}" 2>&1 | tee "$log"
+    --model "${STRAWHATS_MODEL:-opus}" --effort "${STRAWHATS_EFFORT:-medium}" --permission-mode acceptEdits --allowedTools "${tools[@]}" 2>&1 | tee "$log"
 }
 
 case "${1:-}" in
-  "" | -h | --help | help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//';;
+  "" | -h | --help | help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0";;
   go) shift; cmd_go "$@";;
   start) shift; cmd_start "$@";;
   worktree) shift; cmd_worktree "$@";;
   merge) shift; cmd_merge "$@";;
   log) shift; cmd_log "$@";;
+  task) shift; cmd_task "$@";;
+  say) shift; cmd_say "$@";;
+  board) shift; cmd_board "$@";;
+  scope) shift; cmd_scope "$@";;
+  is-protected) shift; is_protected "${1:?ref}";;
   state) shift; cmd_state "$@";;
   pr) shift; cmd_pr "$@";;
   finish) shift; cmd_finish;;
@@ -252,5 +449,7 @@ case "${1:-}" in
   status) cmd_status;;
   path) echo "$ROOT";;
   doctor) cmd_doctor;;
-  *) cmd_go "$@";;
+  *" "*) cmd_go "$@";;                     # strawhats "<requirement>"
+  *) if (( $# > 1 )); then cmd_go "$@"     # strawhats add dark mode (unquoted); a lone unknown word is a typo
+     else die "unknown command: $1 (see: strawhats --help; to run the crew: strawhats go \"<requirement>\")"; fi;;
 esac
