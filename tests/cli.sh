@@ -1,0 +1,402 @@
+#!/usr/bin/env bash
+# Tests for bin/strawhats and hooks/guard-git.sh. Usage: bash tests/cli.sh [name-filter]
+# Safe by construction: temp HOME/XDG/gitconfig, temp repos, stub claude and gh on PATH.
+set -uo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+SH="$REPO/bin/strawhats"; GUARD="$REPO/hooks/guard-git.sh"
+
+TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+export HOME="$TMP/home" XDG_CONFIG_HOME="$TMP/xdg/config" XDG_STATE_HOME="$TMP/xdg/state" \
+       XDG_DATA_HOME="$TMP/xdg/data" XDG_CACHE_HOME="$TMP/xdg/cache"
+mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$TMP/bin"
+export GIT_CONFIG_GLOBAL="$TMP/gitconfig" GIT_CONFIG_NOSYSTEM=1
+git config --global user.name "Test"; git config --global user.email "t@example.com"
+git config --global init.defaultBranch main; git config --global commit.gpgsign false
+unset STRAWHATS_PROTECTED STRAWHATS_AUTO_MERGE STRAWHATS_EFFORT STRAWHATS_MODEL STRAWHATS_HEADLESS \
+      STRAWHATS_STALL_MIN STRAWHATS_BOARD_INTERVAL STRAWHATS_EXTRA_TOOLS
+export STRAWHATS_HOME="$REPO"
+
+# stubs: claude and gh only record their arguments
+export CALLS="$TMP/calls"
+printf '#!/bin/sh\nprintf "claude %%s\\n" "$*" >> "$CALLS"\necho stub-claude-output\n' > "$TMP/bin/claude"
+printf '#!/bin/sh\nprintf "gh %%s\\n" "$*" >> "$CALLS"\nexit 1\n' > "$TMP/bin/gh"
+chmod +x "$TMP/bin/claude" "$TMP/bin/gh"
+export PATH="$TMP/bin:$PATH"
+
+# ---------- fixtures ----------
+# new_repo [slug]: temp git repo on main with a started run; cd into it; sets R, SD, CREW
+new_repo() {
+  R="$(mktemp -d "$TMP/repo.XXXXXX")"; cd "$R" || exit 1
+  git init -q -b main; echo base > README.md; mkdir -p bin tests; git add -A; git commit -q -m "chore: base"
+  "$SH" start "${1:-demo}" >/dev/null || fail "fixture: start failed"
+  SD="$R/.strawhats"; CREW="$SD/wt/crew"
+}
+write_plan() {
+  cat > "$SD/PLAN.md" <<'EOF'
+# PLAN
+## Slices
+### Slice F (Franky)
+Owns: `bin/`, `tests/`, `docs/*.md`
+- build things
+### Slice U (Usopp)
+Owns: `README.md`
+- docs
+EOF
+}
+# commit_file <worktree> <path>: add a file and commit
+commit_file() { mkdir -p "$(dirname "$1/$2")"; echo "$RANDOM" > "$1/$2"; git -C "$1" add -A; git -C "$1" commit -q -m "feat: $2"; }
+# backdate <member> <minutes> [event]: shift TASKS.md rows of a member (optionally only one event) into the past
+backdate() {
+  awk -F'|' -v OFS='|' -v m=" $1 " -v d="$(( $2 * 60 ))" -v ev="${3:- }" \
+    '$4 == m && $2 + 0 > 0 && (ev == " " || $5 == " " ev " ") { $2 = " " ($2 - d) " " } { print }' \
+    "$SD/TASKS.md" > "$SD/TASKS.tmp" && mv "$SD/TASKS.tmp" "$SD/TASKS.md"
+}
+board_line() { printf '%s\n' "$OUT" | grep -m1 "^$1" || fail "board has no line for $1; output: $OUT"; }
+
+# ---------- AC-2: headless go ----------
+test_ac2_go_uses_medium_effort_and_opus() {
+  new_repo; : > "$CALLS"
+  run "$SH" go "do the thing"; assert_rc 0
+  file_has "$CALLS" "claude -p /strawhats:go do the thing"
+  file_has "$CALLS" "--effort medium"
+  file_has "$CALLS" "--model opus"
+}
+test_ac2_go_effort_override_and_quoted_requirement() {
+  new_repo; : > "$CALLS"
+  STRAWHATS_EFFORT=high run "$SH" "do another thing"; assert_rc 0
+  file_has "$CALLS" "--effort high"
+  file_has "$CALLS" "/strawhats:go do another thing"
+}
+
+# ---------- AC-3: protected branches ----------
+test_ac3_is_protected_defaults() {
+  new_repo
+  local b; for b in main master dev develop qa test demo refs/heads/dev +main; do
+    run "$SH" is-protected "$b"; assert_rc 0
+  done
+  run "$SH" is-protected feature/x; assert_rc 1
+  run "$SH" is-protected strawhats/demo; assert_rc 1
+}
+test_ac3_is_protected_env_overrides_defaults() {
+  new_repo
+  STRAWHATS_PROTECTED="release/* hotfix,prod" run "$SH" is-protected release/1.0; assert_rc 0
+  STRAWHATS_PROTECTED="release/* hotfix,prod" run "$SH" is-protected prod; assert_rc 0
+  STRAWHATS_PROTECTED="release/* hotfix,prod" run "$SH" is-protected dev; assert_rc 1
+  STRAWHATS_PROTECTED="release/* hotfix,prod" run "$SH" is-protected main; assert_rc 0   # the run base is always protected
+}
+test_ac3_start_refuses_protected_and_keeps_previous_run() {
+  new_repo; "$SH" state aborted >/dev/null
+  run "$SH" start other --branch dev; assert_rc_ne 0; assert_has "refusing: 'dev' is protected"
+  [[ "$(cat "$SD/SLUG")" == demo ]] || fail "previous SLUG was archived"
+  [[ -f "$SD/STATUS.md" ]] || fail "previous STATUS.md was archived"
+  [[ -z "$(ls "$SD/runs")" ]] || fail "runs/ got an archive despite the refusal"
+  run "$SH" start other --branch main; assert_rc_ne 0; assert_has "refusing: 'main' is protected"
+  git branch trunk
+  run "$SH" start other --base trunk --branch trunk; assert_rc_ne 0; assert_has "refusing: 'trunk' is protected"
+  [[ "$(cat "$SD/SLUG")" == demo ]] || fail "previous SLUG was archived after base refusal"
+}
+test_ac3_run_base_is_protected() {
+  new_repo; "$SH" state aborted >/dev/null; git branch trunk
+  "$SH" start second --base trunk >/dev/null || fail "start with base failed"
+  run "$SH" is-protected trunk; assert_rc 0
+  run "$SH" is-protected strawhats/second; assert_rc 1
+}
+test_ac3_merge_and_pr_refuse_protected_target() {
+  new_repo
+  local b; for b in main master develop; do
+    echo "$b" > "$SD/BRANCH"
+    run "$SH" merge franky; assert_rc_ne 0; assert_has "refusing: '$b' is protected"
+    run "$SH" pr; assert_rc_ne 0; assert_has "refusing: '$b' is protected"
+  done
+  echo strawhats/demo > "$SD/BRANCH"
+  echo strawhats/demo > "$SD/BASE"; run "$SH" pr; assert_rc_ne 0; assert_has "refusing: 'strawhats/demo' is protected"
+  echo main > "$SD/BASE"
+  STRAWHATS_PROTECTED="strawhats/*" run "$SH" merge franky; assert_rc_ne 0; assert_has "refusing: 'strawhats/demo' is protected"
+  STRAWHATS_PROTECTED="strawhats/*" run "$SH" pr; assert_rc_ne 0; assert_has "refusing: 'strawhats/demo' is protected"
+}
+test_ac3_member_merge_into_crew_branch_allowed() {
+  new_repo
+  local wt; wt="$("$SH" worktree franky)"; commit_file "$wt" bin/new.sh
+  run "$SH" merge franky; assert_rc 0; assert_has "merged"
+  [[ -f "$CREW/bin/new.sh" ]] || fail "slice not merged into the crew branch"
+  file_has "$SD/STATUS.md" "**franky**: merged"
+}
+test_ac3_pr_with_normal_branch_passes_guard() {
+  new_repo
+  run "$SH" pr; assert_rc_ne 0; assert_lacks "protected"; assert_has "no 'origin' remote"
+}
+test_ac3_auto_merge_switch_is_reserved() {
+  new_repo
+  local wt; wt="$("$SH" worktree franky)"; commit_file "$wt" bin/a.sh
+  STRAWHATS_AUTO_MERGE=1 run "$SH" merge franky; assert_rc 0
+  assert_has "auto-merge is reserved and not implemented; nothing was auto-merged"
+  STRAWHATS_AUTO_MERGE=1 run "$SH" pr; assert_has "auto-merge is reserved"
+  STRAWHATS_AUTO_MERGE=off run "$SH" pr; assert_lacks "auto-merge is reserved"
+}
+
+# ---------- AC-4: task start / tick / done ----------
+test_ac4_task_lifecycle_writes_rows_and_status() {
+  new_repo
+  run "$SH" task start franky "build a|b" --eta 20m --steps 3; assert_rc 0
+  file_has "$SD/TASKS.md" "| epoch | time | member | event | detail |"
+  file_has "$SD/TASKS.md" "| franky | start | eta=20m steps=3 job=build a/b |"
+  run "$SH" task tick franky "AC-2: headless|medium"; assert_rc 0
+  file_has "$SD/TASKS.md" "| franky | tick | AC-2: headless/medium |"
+  run "$SH" task tick franky "AC-3: guard" --eta 25m; assert_rc 0
+  file_has "$SD/TASKS.md" "| franky | tick | eta=25m AC-3: guard |"
+  run "$SH" task done franky; assert_rc 0
+  file_has "$SD/TASKS.md" "| franky | done | actual=0m est=25m |"
+  grep -qE '^\| [0-9]{10} \| [0-9-]{10} [0-9:]{8} \| franky \| start \|' "$SD/TASKS.md" || fail "row lacks epoch/timestamp"
+  file_has "$SD/STATUS.md" "**franky**: task start"
+  file_has "$SD/STATUS.md" "AC-2: headless/medium"
+  file_has "$SD/STATUS.md" "**franky**: task done"
+}
+test_ac4_tick_beyond_steps_refused() {
+  new_repo
+  "$SH" task start usopp "docs" --eta 10m --steps 2 >/dev/null
+  run "$SH" task tick usopp "AC-1: a"; assert_rc 0
+  run "$SH" task tick usopp "AC-2: b"; assert_rc 0
+  run "$SH" task tick usopp "AC-3: c"; assert_rc_ne 0; assert_has "tick refused"
+  [[ "$(grep -c '| usopp | tick |' "$SD/TASKS.md")" == 2 ]] || fail "refused tick was still written"
+}
+test_ac4_done_records_actual_vs_estimate() {
+  new_repo
+  "$SH" task start usopp "docs" --eta 30m >/dev/null
+  backdate usopp 60
+  run "$SH" task done usopp; assert_rc 0
+  file_has "$SD/TASKS.md" "| usopp | done | actual=60m est=30m |"
+}
+test_ac4_task_errors() {
+  new_repo
+  run "$SH" task tick franky "AC-1: x"; assert_rc_ne 0; assert_has "no active task"
+  run "$SH" task done franky; assert_rc_ne 0; assert_has "no active task"
+  run "$SH" task start franky "x"; assert_rc_ne 0; assert_has "--eta"
+  run "$SH" task start franky "x" --eta soon; assert_rc_ne 0
+  run "$SH" task start nobody "x" --eta 5m; assert_rc_ne 0; assert_has "unknown member"
+  run "$SH" task wiggle franky; assert_rc_ne 0
+  "$SH" task start franky "x" --eta 5m >/dev/null; "$SH" task done franky >/dev/null
+  run "$SH" task tick franky "AC-1: late"; assert_rc_ne 0; assert_has "no active task"
+}
+
+# ---------- AC-5: say ----------
+test_ac5_say_appends_signed_timestamped_entry() {
+  new_repo
+  run "$SH" say franky usopp "I propose a plan"; assert_rc 0
+  file_has "$SD/DISCUSSION.md" "**Franky → Usopp**"
+  file_has "$SD/DISCUSSION.md" "I propose a plan"
+  file_has "$SD/DISCUSSION.md" "— Franky"
+  grep -qE '^\*\*Franky → Usopp\*\* `[0-9-]{10} [0-9:]{8}`$' "$SD/DISCUSSION.md" || fail "header lacks a timestamp"
+}
+test_ac5_say_limits_lines_to_ten() {
+  new_repo
+  local ten eleven; ten="$(seq 1 10 | sed 's/^/line /')"; eleven="$(seq 1 11 | sed 's/^/line /')"
+  run "$SH" say zoro luffy "$ten"; assert_rc 0
+  local before; before="$(cksum < "$SD/DISCUSSION.md")"
+  run "$SH" say zoro luffy "$eleven"; assert_rc_ne 0; assert_has "write it to a file and pass the path"
+  [[ "$(cksum < "$SD/DISCUSSION.md")" == "$before" ]] || fail "DISCUSSION.md changed on a refused message"
+}
+test_ac5_say_validates_members_and_message() {
+  new_repo
+  local before; before="$(cksum < "$SD/DISCUSSION.md")"
+  run "$SH" say nobody luffy "hi"; assert_rc_ne 0; assert_has "unknown member"
+  run "$SH" say franky nobody "hi"; assert_rc_ne 0; assert_has "unknown member"
+  run "$SH" say franky luffy ""; assert_rc_ne 0
+  [[ "$(cksum < "$SD/DISCUSSION.md")" == "$before" ]] || fail "DISCUSSION.md changed on a refused message"
+}
+
+# ---------- AC-6: board ----------
+test_ac6_board_bars_overdue_and_stalled() {
+  new_repo
+  "$SH" task start franky "build" --eta 10m --steps 4 >/dev/null
+  "$SH" task tick franky "AC-2: a" >/dev/null; "$SH" task tick franky "AC-3: b" >/dev/null
+  backdate franky 30 start                      # overdue (30 > 10) but ticked just now: not stalled
+  "$SH" task start usopp "docs" --eta 60m --steps 2 >/dev/null
+  backdate usopp 10                             # not overdue (10 < 60) but silent for 10 > 5 min: stalled
+  "$SH" task start robin "gate" --eta 20m >/dev/null   # fresh: neither
+  local i; for i in 1 2 3 4 5 6 7; do "$SH" log luffy "marker-$i" >/dev/null; done
+  run "$SH" board; assert_rc 0
+  local l
+  l="$(board_line franky)"; [[ "$l" == *"2/4"* && "$l" == *"##"* ]] || fail "franky bar: $l"
+  [[ "$l" == *"⚠️"* ]] || fail "franky not flagged overdue: $l"
+  [[ "$l" != *"💤"* ]] || fail "franky wrongly stalled: $l"
+  l="$(board_line usopp)"; [[ "$l" == *"0/2"* ]] || fail "usopp steps: $l"
+  [[ "$l" == *"💤"* ]] || fail "usopp not stalled: $l"
+  [[ "$l" != *"⚠️"* ]] || fail "usopp wrongly overdue: $l"
+  l="$(board_line robin)"; [[ "$l" != *"⚠️"* && "$l" != *"💤"* ]] || fail "robin flagged: $l"
+  assert_has "demo"; assert_has "running"
+  assert_has "marker-7"; assert_has "marker-3"; assert_lacks "marker-2"
+}
+test_ac6_board_stall_threshold_env_and_done_members() {
+  new_repo
+  "$SH" task start usopp "docs" --eta 60m >/dev/null; backdate usopp 10
+  STRAWHATS_STALL_MIN=30 run "$SH" board; assert_rc 0
+  [[ "$(board_line usopp)" != *"💤"* ]] || fail "stalled despite STRAWHATS_STALL_MIN=30"
+  "$SH" task start franky "build" --eta 5m --steps 2 >/dev/null; backdate franky 30
+  "$SH" task tick franky "AC-2: x" >/dev/null; "$SH" task done franky >/dev/null
+  run "$SH" board; assert_rc 0
+  local l; l="$(board_line franky)"
+  [[ "$l" == *"done"* && "$l" != *"⚠️"* && "$l" != *"💤"* ]] || fail "done member shown as active: $l"
+}
+test_ac6_board_without_tasks() {
+  new_repo
+  run "$SH" board; assert_rc 0; assert_has "no tasks"
+}
+test_ac6_board_watch_exits_cleanly_on_sigint() {
+  new_repo
+  "$SH" task start franky "build" --eta 10m --steps 2 >/dev/null
+  STRAWHATS_BOARD_INTERVAL=1 run timeout --preserve-status -s INT 2 "$SH" board --watch
+  assert_rc 0; assert_has "franky"
+}
+
+# ---------- AC-7: scope ----------
+test_ac7_scope_flags_off_slice_file() {
+  new_repo; write_plan
+  local wt; wt="$("$SH" worktree franky)"
+  commit_file "$wt" bin/ok.sh; commit_file "$wt" docs/guide.md; commit_file "$wt" README.md
+  run "$SH" scope franky; assert_rc 2
+  assert_has "OFF-SLICE: README.md"; assert_lacks "OFF-SLICE: bin/ok.sh"; assert_lacks "OFF-SLICE: docs/guide.md"
+}
+test_ac7_scope_passes_clean_branch() {
+  new_repo; write_plan
+  local wt; wt="$("$SH" worktree franky)"
+  commit_file "$wt" bin/ok.sh; commit_file "$wt" tests/t.sh
+  run "$SH" scope franky; assert_rc 0; assert_has "scope ok"
+}
+test_ac7_scope_ignores_commits_already_on_crew_branch() {
+  new_repo
+  cat > "$SD/PLAN.md" <<'EOF'
+### Slice C (Chopper)
+Owns: `tests/repro/`
+EOF
+  commit_file "$CREW" src/earlier.sh          # on the crew branch before Chopper branches
+  local wt; wt="$("$SH" worktree chopper)"
+  commit_file "$wt" tests/repro/bug.sh
+  run "$SH" scope chopper; assert_rc 0; assert_has "scope ok"
+  commit_file "$wt" src/fix.sh
+  run "$SH" scope chopper; assert_rc 2; assert_has "OFF-SLICE: src/fix.sh"; assert_lacks "earlier.sh"
+}
+test_ac7_scope_ignores_other_slice_synced_in() {
+  new_repo; write_plan
+  local fw uw; fw="$("$SH" worktree franky)"; uw="$("$SH" worktree usopp)"
+  commit_file "$fw" bin/f.sh; commit_file "$uw" README.md
+  "$SH" merge usopp >/dev/null || fail "usopp merge failed"
+  "$SH" worktree franky >/dev/null           # syncs the crew branch (holding README.md) into franky's branch
+  [[ -f "$fw/README.md" ]] || fail "fixture: sync did not bring README.md"
+  run "$SH" scope franky; assert_rc 0; assert_has "scope ok"
+}
+test_ac7_scope_needs_owns_line() {
+  new_repo; write_plan
+  "$SH" worktree chopper >/dev/null            # PLAN.md has no Chopper section
+  run "$SH" scope chopper; assert_rc 1; assert_has "no Owns found for chopper"
+  printf '### Slice U (Usopp)\nno owns line here\n' > "$SD/PLAN.md"
+  "$SH" worktree usopp >/dev/null
+  run "$SH" scope usopp; assert_rc 1; assert_has "no Owns found for usopp"
+}
+test_ac7_scope_refuses_non_dev() {
+  new_repo; write_plan
+  run "$SH" scope brook; assert_rc_ne 0; assert_has "scope applies to devs and chopper only"
+}
+
+# ---------- AC-8: archive ----------
+test_ac8_new_start_archives_tasks() {
+  new_repo first
+  "$SH" task start franky "build" --eta 5m >/dev/null
+  "$SH" state aborted >/dev/null
+  "$SH" start second >/dev/null || fail "second start failed"
+  local arc; arc="$(ls -d "$SD"/runs/*-first)"
+  [[ -f "$arc/TASKS.md" ]] || fail "TASKS.md not archived into runs/*-first"
+  file_has "$arc/TASKS.md" "job=build"
+  [[ ! -f "$SD/TASKS.md" ]] || fail "TASKS.md left in the live run folder"
+}
+
+# ---------- AC-9: help ----------
+test_ac9_help_lists_new_commands() {
+  run "$SH" --help; assert_rc 0
+  local c; for c in "task start" "task tick" "task done" "say" "board" "scope" "is-protected"; do
+    printf '%s\n' "$OUT" | grep -qE "^ *strawhats $c" || fail "--help does not list 'strawhats $c'"
+  done
+  assert_lacks "set -euo pipefail"
+}
+
+# ---------- AC-15: unknown commands and nested runs ----------
+test_ac15_unknown_command_never_calls_claude() {
+  new_repo; : > "$CALLS"
+  run "$SH" tsk; assert_rc_ne 0; assert_has "unknown command: tsk"
+  run "$SH" task; assert_rc_ne 0
+  [[ ! -s "$CALLS" ]] || fail "claude was called: $(cat "$CALLS")"
+}
+test_ac15_nested_run_refused() {
+  new_repo; : > "$CALLS"
+  STRAWHATS_HEADLESS=1 run "$SH" go "x"; assert_rc_ne 0; assert_has "nested run refused"
+  STRAWHATS_HEADLESS=1 run "$SH" "two words"; assert_rc_ne 0; assert_has "nested run refused"
+  [[ ! -s "$CALLS" ]] || fail "claude was called: $(cat "$CALLS")"
+}
+
+# ---------- AC-16: guard-git hook ----------
+# hook <command> [cwd]: feed PreToolUse JSON to the hook; sets OUT/RC
+hook() {
+  local json; json="$(jq -nc --arg c "$1" --arg d "${2:-$PWD}" '{tool_name:"Bash",tool_input:{command:$c},cwd:$d}')"
+  OUT="$("$GUARD" <<<"$json" 2>&1)"; RC=$?
+}
+assert_denied()  { hook "$@"; [[ "$RC" == 2 ]] || fail "hook allowed '$1' (rc=$RC): $OUT"; }
+assert_allowed() { hook "$@"; [[ "$RC" == 0 ]] || fail "hook denied '$1' (rc=$RC): $OUT"; }
+
+test_ac16_hook_denies_protected_pushes_and_pr_merge() {
+  new_repo
+  assert_denied "git push origin HEAD:main"
+  [[ "$OUT" == *main* ]] || fail "deny reason does not name the branch: $OUT"
+  assert_denied "cd x && git push -f origin main"
+  assert_denied "gh pr merge 5"
+  assert_denied "gh -R o/r pr merge 5 --squash"
+  assert_denied "git push origin +HEAD:refs/heads/master"
+  assert_denied "git -C . push --force-with-lease origin dev"
+  assert_denied "echo hi; git push origin HEAD:develop"
+  assert_denied "git push"                                   # cwd is the main checkout, on main
+  assert_denied "git push origin :main"
+  STRAWHATS_PROTECTED="release/*" assert_denied "git push origin release/1"
+}
+test_ac16_hook_allows_everything_else() {
+  new_repo
+  assert_allowed "git push origin strawhats/x"
+  assert_allowed "git push -u origin strawhats/demo"
+  assert_allowed "git push origin HEAD" "$CREW"              # HEAD is strawhats/demo there
+  assert_allowed "git push" "$CREW"
+  assert_allowed "git status && git log --oneline"
+  assert_allowed "gh pr create --title merge --body main"
+  assert_allowed "gh pr view 5"
+  assert_allowed "echo git push origin main"
+  assert_allowed "git push origin v1.0"
+  STRAWHATS_PROTECTED="release/*" assert_allowed "git push origin dev"   # main stays protected as the run base
+}
+test_ac16_hook_follows_cd_into_worktree() {
+  new_repo
+  assert_allowed "cd $CREW && git push origin HEAD"
+  assert_denied "cd $CREW && git push origin HEAD:main"
+}
+test_ac16_hook_active_in_waiting_state_only_while_run_is_live() {
+  new_repo
+  "$SH" state waiting "question" >/dev/null; assert_denied "git push origin main"
+  "$SH" state done-local >/dev/null;         assert_allowed "git push origin main"
+}
+test_ac16_hook_inactive_without_run() {
+  local d; d="$(mktemp -d "$TMP/plain.XXXXXX")"; cd "$d" || exit 1
+  git init -q -b main; git commit -q --allow-empty -m base
+  assert_allowed "git push origin HEAD:main"
+  assert_allowed "gh pr merge 5"
+  assert_allowed "git push origin main" "$TMP"              # not even a git repo
+  assert_allowed "gh pr merge 5" "$TMP/does-not-exist"
+}
+test_ac16_hook_tolerates_bad_input() {
+  new_repo
+  OUT="$("$GUARD" <<<'' 2>&1)"; RC=$?; assert_rc 0
+  OUT="$("$GUARD" <<<'{"tool_name":"Bash","cwd":"/nope"}' 2>&1)"; RC=$?; assert_rc 0
+}
+test_ac16_hooks_json_registers_guard() {
+  local j="$REPO/hooks/hooks.json"
+  jq -e '.hooks.PreToolUse[] | select(.matcher=="Bash") | .hooks[] | select(.type=="command" and (.command|contains("guard-git.sh")))' "$j" >/dev/null \
+    || fail "guard-git.sh not registered under PreToolUse/Bash"
+  jq -e '.hooks.Stop[].hooks[] | select(.command|contains("stop-guard.sh"))' "$j" >/dev/null || fail "Stop hook lost"
+  [[ -x "$GUARD" ]] || fail "guard-git.sh is not executable"
+}
+
+run_tests "${1:-}"
