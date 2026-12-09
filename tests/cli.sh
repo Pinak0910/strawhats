@@ -667,6 +667,14 @@ test_ac1_stop_guard_stale_member_task_does_not_exempt() {
   OUT="$("$REPO/hooks/stop-guard.sh" <<<"$j" 2>&1)"; RC=$?; assert_rc 2; assert_has "don't stop yet"   # abandoned task (10m > 5m): guard blocks
   rm -f "$SD/.stop-blocks"; export STRAWHATS_TASK_TTL_MIN=30
   OUT="$("$REPO/hooks/stop-guard.sh" <<<"$j" 2>&1)"; RC=$?; assert_rc 0           # Z1: same age, longer TTL: still counts as working
+  rm -f "$SD/.stop-blocks"; backdate usopp -60                                    # clock skew: epoch 60m in the future must not exempt
+  OUT="$("$REPO/hooks/stop-guard.sh" <<<"$j" 2>&1)"; RC=$?; assert_rc 2
+  "$SH" task done usopp >/dev/null; "$SH" task start usopp "job2" --eta 5m --steps 1 >/dev/null
+  local v; for v in 0 "" abc; do                                                  # fresh task: TTL 0/empty/abc fall back to 30, so it exempts
+    rm -f "$SD/.stop-blocks"; export STRAWHATS_TASK_TTL_MIN="$v"
+    OUT="$("$REPO/hooks/stop-guard.sh" <<<"$j" 2>&1)"; RC=$?; assert_rc 0
+  done
+  unset STRAWHATS_TASK_TTL_MIN
 }
 # doctor_with <json>: doctor with a given installed_plugins.json; ONLY_PY=1 hides jq from PATH
 doctor_with() {
