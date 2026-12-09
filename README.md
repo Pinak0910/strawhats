@@ -66,7 +66,8 @@ tools. Add more tools with `STRAWHATS_EXTRA_TOOLS="Bash(docker:*)"`. The model d
 |---|---|
 | `strawhats task start <member> "<job>" --eta <N>m [--steps <N>]` | Start a job; `task tick <member> "AC-x: note"` marks an AC done; `task done <member>` records actual vs estimated time in `.strawhats/TASKS.md` |
 | `strawhats say <from> <to> "<msg>"` | Signed, timestamped entry in `DISCUSSION.md`; refuses more than 10 lines |
-| `strawhats board [--watch]` | Per-member progress bars, ⚠️ overdue, 💤 stalled, run phase, last 5 log lines |
+| `strawhats tokens <member> <n> [<member> <n> ...]` | Luffy records model tokens per member, once per wave (the count is each spawn's reported `subagent_tokens` total). Append-only: the first call is final; correct with a negative number, e.g. `strawhats tokens franky -1200`. `luffy` is refused |
+| `strawhats board [--watch]` | Per-member progress bars, ⚠️ overdue, 💤 stalled, run phase, tokens per member and % of the run total (sums to 100, largest-remainder rounding), `luffy: n/a` (the main session's tokens are not visible to the CLI), last 5 log lines |
 | `strawhats scope <franky\|usopp\|chopper>` | Lists files changed outside that member's `Owns:` slice in `PLAN.md` |
 | `strawhats log <member> "<msg>"` | STATUS.md work log |
 
@@ -81,7 +82,7 @@ Env: `STRAWHATS_STALL_MIN` (minutes without a tick before 💤, default 5), `STR
 4. **Robin** is the gate: she runs the tests and lint herself and returns an evidence table. Only after Robin APPROVE does **Zoro** make the final cut.
 5. **Brook** updates the docs and writes `PR.md` with the real evidence and verdicts. His docs commits land after the gate, which `PR.md` states under Risks.
 6. **Luffy** opens a draft PR: only after Robin APPROVE, no BLOCKING from Zoro, and `PR.md` exists. Developers never open PRs.
-7. **Brook** runs the retro, including estimated vs actual time per member. Lessons go into each member's journal in `memory/`, proposed as a PR to *this* repo.
+7. **Brook** runs the retro, including estimated vs actual time and tokens per member. Lessons go into each member's journal in `memory/`, proposed as a PR to *this* repo.
 
 **Bugfix flow:** the same, but Chopper and one dev (Luffy picks, and logs why) huddle. Chopper reproduces with a failing test, the dev fixes, and they review each other. Chopper is not in the feature flow.
 

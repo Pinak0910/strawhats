@@ -55,4 +55,10 @@ test_ac13_readme_crew_soul_and_user_skill() {
     "STRAWHATS_AUTO_MERGE" "STRAWHATS_STALL_MIN" "guard-git"
 }
 
+test_tok_docs() {
+  need skills/go/SKILL.md "strawhats tokens" "one call per wave"
+  need agents/brook.md "tokens per member"
+  need README.md "strawhats tokens" "luffy: n/a" "negative"
+}
+
 run_tests "${1:-}"

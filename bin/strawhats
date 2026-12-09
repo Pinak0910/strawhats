@@ -12,7 +12,8 @@
 #   strawhats task tick <member> "AC-x: note" [--eta <N>m]           one tick per finished AC (at most --steps)
 #   strawhats task done <member>         close the task; records actual vs estimated minutes
 #   strawhats say <from> <to> "<msg>"    signed, timestamped entry in DISCUSSION.md (max 10 lines)
-#   strawhats board [--watch]            per-member progress, overdue/stalled flags, last 5 log lines
+#   strawhats tokens <member> <n> [<member> <n> ...]   record model tokens per member (append-only; correct with a negative n)
+#   strawhats board [--watch]            per-member progress, overdue/stalled flags, tokens and % of total, last 5 log lines
 #   strawhats scope <franky|usopp|chopper>  files changed outside the member's slice (Owns: in PLAN.md)
 #   strawhats is-protected <ref>         exit 0 if the branch is protected (STRAWHATS_PROTECTED), 1 if not
 #   strawhats state <running|waiting|escalated|done-local|aborted> ["note"]
@@ -362,6 +363,40 @@ cmd_say() {
   printf '%s' "$entry" >> "$SD/DISCUSSION.md"
 }
 
+# tokens_load: sum the `n=` of every tokens row per member (first-seen order) into TK_SUM / TK_ORDER / TK_TOTAL
+declare -A TK_SUM
+TK_ORDER=(); TK_TOTAL=0
+tokens_load() {
+  TK_SUM=(); TK_ORDER=(); TK_TOTAL=0
+  [[ -f "$SD/TASKS.md" ]] || return 0
+  local _ who ev det
+  while IFS='|' read -r _ _ _ who ev det _; do
+    who="${who// /}"; ev="${ev// /}"; det="${det// /}"
+    [[ "$ev" == tokens && "$det" =~ ^n=(-?[0-9]+)$ ]] || continue
+    [[ -n "${TK_SUM[$who]:-}" ]] || TK_ORDER+=("$who")
+    TK_SUM[$who]=$(( ${TK_SUM[$who]:-0} + ${BASH_REMATCH[1]} )); TK_TOTAL=$(( TK_TOTAL + ${BASH_REMATCH[1]} ))
+  done < "$SD/TASKS.md"
+  return 0
+}
+
+# cmd_tokens <member> <n> ...: append one tokens row per pair + one STATUS line. Append-only: the first call is final,
+# correct a mistake with a negative number. Luffy's own tokens are not visible to the CLI.
+cmd_tokens() {
+  (( $# >= 2 && $# % 2 == 0 )) || die "usage: strawhats tokens <member> <n> [<member> <n> ...]"
+  ctx
+  local ms=() ns=() m n line="" i
+  while (( $# )); do
+    m="$(member "$1")"; n="${2:-}"
+    [[ "$m" != luffy ]] || die "luffy's own tokens are not visible to the CLI"
+    [[ "$n" =~ ^-?[0-9]{1,12}$ ]] || die "tokens wants a whole number like 1200 (negative to correct), got '$n'"
+    if [[ "$n" == -* ]]; then n=$(( -(10#${n#-}) )); else n=$((10#$n)); fi
+    (( n != 0 )) || die "tokens must not be 0 (member $m)"
+    ms+=("$m"); ns+=("$n"); shift 2
+  done
+  for i in "${!ms[@]}"; do task_row "${ms[$i]}" tokens "n=${ns[$i]}"; line+="${line:+ }${ms[$i]}=${ns[$i]}"; done
+  cmd_log luffy "tokens: $line"
+}
+
 board_render() {
   tasks_load
   local now_s stall m bar f n steps elapsed eta flags phase="" state; now_s="$(date +%s)"
@@ -383,6 +418,28 @@ board_render() {
     bar="$(printf '%*s' "$f" '' | tr ' ' '#')$(printf '%*s' $(( 10 - f )) '' | tr ' ' '-')"
     printf '%-8s [%s] %d/%d  %dm/%dm  %s\n' "$m" "$bar" "$n" "$steps" "$elapsed" "$eta" "${flags% }"
   done
+  tokens_load
+  if (( ${#TK_ORDER[@]} == 0 )); then printf '\ntokens: none recorded\n'
+  else
+    printf '\ntokens:\n'
+    local -a pct=(); local rem=() sum=0 i j best k neg=0
+    for m in "${TK_ORDER[@]}"; do (( ${TK_SUM[$m]} >= 0 )) || neg=1; done
+    if (( neg || TK_TOTAL <= 0 )); then for m in "${TK_ORDER[@]}"; do pct+=("-"); done
+    else   # largest remainder: floors, then +1 to the biggest remainders (ties: member order) until 100
+      for i in "${!TK_ORDER[@]}"; do n=${TK_SUM[${TK_ORDER[$i]}]}; pct[$i]=$(( n * 100 / TK_TOTAL )); rem[$i]=$(( n * 100 % TK_TOTAL )); sum=$(( sum + ${pct[$i]} )); done
+      for (( j = sum; j < 100; j++ )); do
+        best=-1; k=-1
+        for i in "${!TK_ORDER[@]}"; do (( ${rem[$i]} > best )) && { best=${rem[$i]}; k=$i; }; done
+        pct[$k]=$(( ${pct[$k]} + 1 )); rem[$k]=-1
+      done
+    fi
+    for i in "${!TK_ORDER[@]}"; do
+      if [[ "${pct[$i]}" == - ]]; then printf '  %-8s %10d    -\n' "${TK_ORDER[$i]}" "${TK_SUM[${TK_ORDER[$i]}]}"
+      else printf '  %-8s %10d  %3d%%\n' "${TK_ORDER[$i]}" "${TK_SUM[${TK_ORDER[$i]}]}" "${pct[$i]}"; fi
+    done
+    printf '  total    %d\n' "$TK_TOTAL"
+  fi
+  printf '  luffy: n/a\n'
   printf '\nlast 5 log lines:\n'
   grep '^- ' "$SD/STATUS.md" 2>/dev/null | tail -n 5 || true
 }
@@ -468,6 +525,7 @@ case "${1:-}" in
   log) shift; cmd_log "$@";;
   task) shift; cmd_task "$@";;
   say) shift; cmd_say "$@";;
+  tokens) shift; cmd_tokens "$@";;
   board) shift; cmd_board "$@";;
   scope) shift; cmd_scope "$@";;
   active) cmd_active;;

@@ -38,7 +38,7 @@ Docs: plain, clear, matching the project's existing tone. With the crew: warm, a
 4. Run `strawhats merge brook`. On exit 3 (conflict): `git merge <crew-branch>`, resolve, test, commit, retry. Reply in at most 10 lines: the docs touched, the PR title, and the PR.md path.
 
 ### retro, in the crew-repo worktree Luffy gives
-1. Read the run files: PLAN.md, DISCUSSION.md, REVIEW.md, STATUS.md, TASKS.md (and ESCALATION.md if present). Record estimated vs actual time per member from TASKS.md in the retro, and note who ran over.
+1. Read the run files: PLAN.md, DISCUSSION.md, REVIEW.md, STATUS.md, TASKS.md (and ESCALATION.md if present). Record estimated vs actual time per member from TASKS.md in the retro, and note who ran over. Also record tokens per member (the `tokens` rows in TASKS.md, summed; the board shows each member's share of the total) next to it. Luffy's own tokens are n/a.
 2. For each member whose work taught something (a mistake caught in review, a smart move, a wasted round), append to `memory/<name>.md` in that worktree:
    `- YYYY-MM-DD (<project>/<slug>): <what to do differently or keep doing>`.
    Write at most 1–2 lessons per member, and only real ones.
