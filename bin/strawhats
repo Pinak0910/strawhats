@@ -1,0 +1,256 @@
+#!/usr/bin/env bash
+# strawhats — the crew's command line. Everything git-related the crew does goes through here,
+# so the safety rules live in one place instead of in eight prompts.
+#
+#   strawhats "<requirement>"            run the whole crew headless in the current project
+#   strawhats go [--local] "<req>"       same, explicit form (--local: finish without push/PR)
+#   strawhats start <slug> [--base B] [--branch NAME] [--init]
+#   strawhats worktree <member>          create/sync a developer worktree, prints its path
+#   strawhats merge <member>             merge a developer's branch into the crew branch
+#   strawhats log <member> "<message>"   append a line to .strawhats/STATUS.md
+#   strawhats state <running|waiting|escalated|done-local|aborted> ["note"]
+#   strawhats pr [--ready]               push the crew branch and open a (draft) PR from .strawhats/PR.md
+#   strawhats finish                     remove run worktrees (branches are kept)
+#   strawhats learn-start | learn-finish Brook's retro: propose journal updates as a PR to the crew repo
+#   strawhats status | path | doctor
+set -euo pipefail
+
+# Crew home = the git clone (journals and lessons live there). The plugin's cached copy may also
+# put this script on PATH, so prefer the clone recorded by install.sh.
+ROOT="${STRAWHATS_HOME:-}"
+[[ -n "$ROOT" ]] || ROOT="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/strawhats/home" 2>/dev/null || true)"
+[[ -n "$ROOT" && -f "$ROOT/CREW.md" ]] || ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+die()  { echo "strawhats: $*" >&2; exit 1; }
+info() { echo "strawhats: $*" >&2; }
+slugify() { echo "$*" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/^-//;s/-$//' | cut -c1-40; }
+
+# ---------- project / run context ----------
+in_git()   { git rev-parse --git-dir >/dev/null 2>&1; }
+main_dir() { dirname "$(git rev-parse --path-format=absolute --git-common-dir)"; }   # main checkout even from a worktree
+ctx() {
+  in_git || die "not inside a git repository (use: strawhats start <slug> --init)"
+  MAIN="$(main_dir)"; SD="$MAIN/.strawhats"
+  [[ -f "$SD/BRANCH" ]] || die "no StrawHats run here (start one with: strawhats start <slug>)"
+  BRANCH="$(cat "$SD/BRANCH")"; BASE="$(cat "$SD/BASE")"; SLUG="$(cat "$SD/SLUG")"; CREW_WT="$SD/wt/crew"
+}
+default_branch() {
+  local b; b="$(git -C "$1" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||')" || true
+  [[ -n "$b" ]] || b="$(git -C "$1" branch --show-current 2>/dev/null)" || true
+  echo "${b:-main}"
+}
+has_origin() { git -C "$1" remote get-url origin >/dev/null 2>&1; }
+base_ref()   { if git -C "$1" rev-parse --verify -q "origin/$2" >/dev/null; then echo "origin/$2"; else echo "$2"; fi; }
+now()        { date '+%F %T'; }
+
+cmd_log() {
+  ctx; local who="${1:?member}"; shift
+  printf -- '- `%s` **%s**: %s\n' "$(now)" "$who" "$*" >> "$SD/STATUS.md"
+}
+
+cmd_state() {
+  local v="${1:?state}"; shift || true
+  case "$v" in running|waiting|escalated|done-local|aborted) ;; *) die "unknown state: $v";; esac
+  ctx; printf '%s\n%s\n' "$v" "$*" > "$SD/STATE"; cmd_log luffy "state -> $v ${*:+($*)}"
+}
+
+cmd_start() {
+  local slug="" base="" branch="" init=0
+  while (( $# )); do case "$1" in
+    --base) base="$2"; shift 2;; --branch) branch="$2"; shift 2;; --init) init=1; shift;;
+    *) slug="$1"; shift;; esac; done
+  [[ -n "$slug" ]] || die "usage: strawhats start <slug> [--base B] [--branch NAME] [--init]"
+  slug="$(slugify "$slug")"
+  if ! in_git; then
+    (( init )) || die "this folder is not a git repository; rerun with --init to make it one"
+    git init -q -b main; git add -A
+    git -c commit.gpgsign=false commit -q --allow-empty -m "chore: baseline before StrawHats"
+    info "initialised a git repository with a baseline commit"
+  fi
+  git rev-parse --verify -q HEAD >/dev/null || die "repository has no commits yet; commit something first (or use --init in an empty folder)"
+  MAIN="$(main_dir)"; SD="$MAIN/.strawhats"; mkdir -p "$SD/wt" "$SD/runs"
+  grep -qxF '/.strawhats/' "$MAIN/.git/info/exclude" 2>/dev/null || echo '/.strawhats/' >> "$MAIN/.git/info/exclude"
+  if [[ -f "$SD/STATE" ]] && [[ "$(head -1 "$SD/STATE")" =~ ^(running|waiting)$ ]]; then
+    die "a run is already active ($(cat "$SD/SLUG")). Finish it, or: strawhats state aborted && strawhats finish"
+  fi
+  # archive the previous run's files; lessons.md stays (project memory across runs)
+  if [[ -f "$SD/SLUG" ]]; then
+    local arc="$SD/runs/$(date +%Y%m%d-%H%M%S)-$(cat "$SD/SLUG")"; mkdir -p "$arc"
+    for f in PLAN.md DISCUSSION.md STATUS.md REVIEW.md PR.md ESCALATION.md STATE SLUG BRANCH BASE .stop-blocks; do
+      [[ -f "$SD/$f" ]] && mv "$SD/$f" "$arc/"; done
+  fi
+  [[ -n "$base" ]] || base="$(default_branch "$MAIN")"
+  [[ -n "$branch" ]] || branch="strawhats/$slug"
+  git check-ref-format --branch "$branch" >/dev/null || die "invalid branch name: $branch"
+  [[ "$branch" != "$base" && "$branch" != main && "$branch" != master ]] || die "refusing to work on '$branch'"
+  has_origin "$MAIN" && { git -C "$MAIN" fetch origin --quiet || info "fetch failed; using local refs"; }
+  local wt="$SD/wt/crew"
+  if [[ -d "$wt" ]]; then git -C "$MAIN" worktree remove --force "$wt" 2>/dev/null || rm -rf "$wt"; git -C "$MAIN" worktree prune; fi
+  if git -C "$MAIN" show-ref --verify --quiet "refs/heads/$branch"; then
+    git -C "$MAIN" worktree add -q "$wt" "$branch" || die "'$branch' is checked out elsewhere; switch away from it first"
+    info "continuing existing branch $branch"
+  else
+    git -C "$MAIN" worktree add -q -b "$branch" "$wt" "$(base_ref "$MAIN" "$base")"
+  fi
+  echo "$slug" > "$SD/SLUG"; echo "$branch" > "$SD/BRANCH"; echo "$base" > "$SD/BASE"
+  printf 'running\n\n' > "$SD/STATE"
+  printf '# Status — %s\n\nBranch `%s` from `%s`. Crew worktree: `%s`\n\n' "$slug" "$branch" "$base" "$wt" > "$SD/STATUS.md"
+  printf '# Discussion — %s\n\nProposals, critiques and decisions. Newest at the bottom.\n\n' "$slug" > "$SD/DISCUSSION.md"
+  touch "$SD/lessons.md"
+  cmd_log luffy "set sail on $branch"
+  cat <<EOF
+run:          $slug
+branch:       $branch (from $base)
+crew worktree: $wt
+run folder:   $SD
+EOF
+}
+
+cmd_worktree() {
+  ctx; local m; m="$(slugify "${1:?member name}")"; local b="$BRANCH--$m" wt="$SD/wt/$m"
+  if [[ -d "$wt" ]]; then
+    git -C "$wt" merge --no-edit -q "$BRANCH" >/dev/null 2>&1 \
+      || { git -C "$wt" merge --abort 2>/dev/null || true; info "could not auto-sync $m with $BRANCH; $m must run 'git merge $BRANCH' in $wt and resolve"; }
+  elif git -C "$MAIN" show-ref --verify --quiet "refs/heads/$b"; then
+    git -C "$MAIN" worktree add -q "$wt" "$b"; git -C "$wt" merge --no-edit -q "$BRANCH" >/dev/null 2>&1 || git -C "$wt" merge --abort 2>/dev/null || true
+  else
+    git -C "$MAIN" worktree add -q -b "$b" "$wt" "$BRANCH"
+  fi
+  cmd_log "$m" "worktree ready at $wt (branch $b)"
+  echo "$wt"
+}
+
+cmd_merge() {
+  ctx; local m; m="$(slugify "${1:?member name}")"; local b="$BRANCH--$m"
+  git -C "$MAIN" show-ref --verify --quiet "refs/heads/$b" || die "no branch $b"
+  [[ -z "$(git -C "$SD/wt/$m" status --porcelain 2>/dev/null)" ]] || die "$m has uncommitted changes in $SD/wt/$m; they must commit first"
+  [[ -z "$(git -C "$CREW_WT" status --porcelain)" ]] || die "crew worktree has uncommitted changes"
+  if git -C "$CREW_WT" merge --no-ff --no-edit -q -m "merge: $m's slice" "$b" >/dev/null 2>&1; then
+    cmd_log luffy "merged $m's slice into $BRANCH"; echo "merged $b into $BRANCH"
+  else
+    local files; files="$(git -C "$CREW_WT" diff --name-only --diff-filter=U | tr '\n' ' ')"
+    git -C "$CREW_WT" merge --abort 2>/dev/null || true
+    cmd_log luffy "merge conflict merging $m: $files"
+    echo "CONFLICT in: $files" >&2
+    echo "Ask $m to run 'git merge $BRANCH' inside $SD/wt/$m, resolve, commit, then merge again." >&2
+    exit 3
+  fi
+}
+
+cmd_pr() {
+  ctx; local draft="--draft"; [[ "${1:-}" == --ready ]] && draft=""
+  [[ -z "$(git -C "$CREW_WT" status --porcelain)" ]] || die "crew worktree has uncommitted changes; commit them first"
+  has_origin "$MAIN" || die "no 'origin' remote; finish locally with: strawhats state done-local"
+  command -v gh >/dev/null || die "gh is not installed; finish locally with: strawhats state done-local"
+  gh auth status >/dev/null 2>&1 || die "gh is not logged in (run 'gh auth login'); finish locally with: strawhats state done-local"
+  [[ -s "$SD/PR.md" ]] || die "missing $SD/PR.md (Brook writes it: first line title, blank line, body)"
+  git -C "$CREW_WT" fetch origin "$BASE" --quiet || true
+  local ahead; ahead="$(git -C "$CREW_WT" rev-list --count "$(base_ref "$CREW_WT" "$BASE")..HEAD")"
+  (( ahead > 0 )) || die "no commits ahead of $BASE; nothing to open a PR for"
+  local url
+  if url="$(cd "$CREW_WT" && gh pr view "$BRANCH" --json url -q .url 2>/dev/null)"; then
+    git -C "$CREW_WT" push -q origin "$BRANCH"; info "PR already exists; pushed new commits"
+  else
+    git -C "$CREW_WT" push -q -u origin "$BRANCH"
+    local title body; title="$(head -1 "$SD/PR.md")"; body="$(mktemp)"; tail -n +3 "$SD/PR.md" > "$body"
+    url="$(cd "$CREW_WT" && gh pr create $draft --base "$BASE" --head "$BRANCH" --title "$title" --body-file "$body")"
+    rm -f "$body"
+  fi
+  printf 'pr-opened\n%s\n' "$url" > "$SD/STATE"; cmd_log luffy "PR: $url"
+  echo "$url"
+}
+
+cmd_finish() {
+  ctx; local d
+  for d in "$SD"/wt/*/; do
+    [[ -d "$d" ]] || continue; d="${d%/}"
+    [[ "$(basename "$d")" == lessons ]] && continue
+    if [[ -n "$(git -C "$d" status --porcelain 2>/dev/null)" ]]; then info "kept $d (uncommitted changes)"; continue; fi
+    git -C "$MAIN" worktree remove "$d" && info "removed worktree $d"
+  done
+  git -C "$MAIN" worktree prune
+  # member branches fully merged into the crew branch are noise: delete them. Unmerged ones are kept.
+  # (-D is safe here only because of the ancestor check; plain -d would compare against HEAD, not the crew branch)
+  local mb
+  for mb in $(git -C "$MAIN" branch --list "$BRANCH--*" --format='%(refname:short)'); do
+    if git -C "$MAIN" merge-base --is-ancestor "$mb" "$BRANCH"; then git -C "$MAIN" branch -D -q "$mb" 2>/dev/null || true
+    else info "kept unmerged branch $mb"; fi
+  done
+  info "branches kept: $(git -C "$MAIN" branch --list "$BRANCH*" --format='%(refname:short)' | tr '\n' ' ')"
+}
+
+cmd_learn_start() {
+  ctx; git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1 || die "crew home $ROOT is not a git repo"
+  local wt="$SD/wt/lessons" b="lessons/$(date +%Y%m%d)-$SLUG"
+  [[ -d "$wt" ]] || git -C "$ROOT" worktree add -q -b "$b" "$wt" HEAD 2>/dev/null || git -C "$ROOT" worktree add -q "$wt" "$b"
+  echo "$wt"
+}
+
+cmd_learn_finish() {
+  ctx; local wt="$SD/wt/lessons"; [[ -d "$wt" ]] || die "no lessons worktree (run learn-start first)"
+  local b base; b="$(git -C "$wt" branch --show-current)"; base="$(git -C "$ROOT" rev-parse HEAD)"
+  # Brook may have committed already: count commits ahead as well as uncommitted changes
+  if [[ -n "$(git -C "$wt" status --porcelain)" ]]; then
+    git -C "$wt" add -A; git -C "$wt" -c commit.gpgsign=false commit -q -m "lessons: $SLUG"
+  fi
+  if (( $(git -C "$wt" rev-list --count "$base..HEAD") == 0 )); then
+    info "no lesson changes"; git -C "$ROOT" worktree remove "$wt"; git -C "$ROOT" branch -d -q "$b" 2>/dev/null || true; return
+  fi
+  local out="local branch $b in $ROOT"
+  if has_origin "$ROOT" && command -v gh >/dev/null && gh auth status >/dev/null 2>&1; then
+    git -C "$wt" push -q -u origin "$b" && \
+      out="$(cd "$wt" && gh pr create --draft --title "Lessons from $SLUG" --body "Journal updates and proposed soul/playbook changes from the '$SLUG' run. Review before merging: this changes how the crew behaves." 2>/dev/null)" || true
+  fi
+  git -C "$ROOT" worktree remove "$wt"
+  cmd_log brook "lessons proposed: $out"; echo "$out"
+}
+
+cmd_status() {
+  in_git || { echo "not a git repository"; return; }
+  local sd; sd="$(main_dir)/.strawhats"; [[ -f "$sd/STATE" ]] || { echo "no StrawHats run here"; return; }
+  echo "run:    $(cat "$sd/SLUG")"; echo "branch: $(cat "$sd/BRANCH") (base $(cat "$sd/BASE"))"
+  echo "state:  $(tr '\n' ' ' < "$sd/STATE")"; echo "folder: $sd"
+}
+
+cmd_doctor() {
+  local ok=1
+  for c in git claude; do command -v "$c" >/dev/null && echo "ok   $c" || { echo "MISS $c"; ok=0; }; done
+  command -v gh >/dev/null && { gh auth status >/dev/null 2>&1 && echo "ok   gh (logged in)" || echo "warn gh not logged in: runs finish locally, no PR"; } || echo "warn gh missing: runs finish locally, no PR"
+  command -v jq >/dev/null && echo "ok   jq" || echo "warn jq missing: stop guard falls back to python3"
+  echo "home $ROOT"; (( ok ))
+}
+
+cmd_go() {
+  local flags=""; [[ "${1:-}" == --local ]] && { flags="--local "; shift; }
+  local req="$*"; [[ -n "$req" ]] || die "usage: strawhats \"<requirement>\""
+  command -v claude >/dev/null || die "claude CLI not found"
+  local logdir="${XDG_STATE_HOME:-$HOME/.local/state}/strawhats"; mkdir -p "$logdir"
+  local log; log="$logdir/run-$(date +%Y%m%d-%H%M%S).log"
+  info "summoning the crew (log: $log)"
+  local tools=(Read Edit Write Glob Grep Agent SendMessage TodoWrite
+    "Bash(strawhats:*)" "Bash(git:*)" "Bash(gh:*)" "Bash(ls:*)" "Bash(cat:*)" "Bash(mkdir:*)" "Bash(cd:*)"
+    "Bash(npm:*)" "Bash(npx:*)" "Bash(pnpm:*)" "Bash(yarn:*)" "Bash(node:*)" "Bash(pytest:*)" "Bash(python3:*)"
+    "Bash(python:*)" "Bash(uv:*)" "Bash(make:*)" "Bash(go:*)" "Bash(cargo:*)" "Bash(mvn:*)" "Bash(gradle:*)"
+    "Bash(./gradlew:*)" "Bash(dotnet:*)" "Bash(ruff:*)" "Bash(eslint:*)" "Bash(tsc:*)")
+  # extra tools: STRAWHATS_EXTRA_TOOLS="Bash(docker:*) Bash(bundle:*)"
+  if [[ -n "${STRAWHATS_EXTRA_TOOLS:-}" ]]; then read -r -a extra <<< "$STRAWHATS_EXTRA_TOOLS"; tools+=("${extra[@]}"); fi
+  STRAWHATS_HEADLESS=1 claude -p "/strawhats:go ${flags}${req}" \
+    --model "${STRAWHATS_MODEL:-opus}" --permission-mode acceptEdits --allowedTools "${tools[@]}" 2>&1 | tee "$log"
+}
+
+case "${1:-}" in
+  "" | -h | --help | help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//';;
+  go) shift; cmd_go "$@";;
+  start) shift; cmd_start "$@";;
+  worktree) shift; cmd_worktree "$@";;
+  merge) shift; cmd_merge "$@";;
+  log) shift; cmd_log "$@";;
+  state) shift; cmd_state "$@";;
+  pr) shift; cmd_pr "$@";;
+  finish) shift; cmd_finish;;
+  learn-start) cmd_learn_start;;
+  learn-finish) cmd_learn_finish;;
+  status) cmd_status;;
+  path) echo "$ROOT";;
+  doctor) cmd_doctor;;
+  *) cmd_go "$@";;
+esac

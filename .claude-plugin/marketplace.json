@@ -1,0 +1,12 @@
+{
+  "name": "strawhats",
+  "owner": { "name": "StrawHats" },
+  "description": "Private marketplace for the StrawHats AI software crew.",
+  "plugins": [
+    {
+      "name": "strawhats",
+      "source": "./",
+      "description": "The StrawHats AI software crew. Summon with /strawhats:go \"<requirement>\"."
+    }
+  ]
+}
