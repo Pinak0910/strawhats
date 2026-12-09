@@ -273,10 +273,13 @@ cmd_doctor() {
   command -v jq >/dev/null && echo "ok   jq" || echo "warn jq missing: stop guard falls back to python3"
   local cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" ip cache=""
   ip="$cfg/plugins/installed_plugins.json"
+  local bad=0
   if [[ -f "$ip" ]]; then
     if command -v jq >/dev/null; then
+      jq -e '(.plugins | type) == "object"' "$ip" >/dev/null 2>&1 || bad=1
       cache="$(jq -r '(.plugins["strawhats@strawhats"] // []) as $e | (([$e[] | select(.scope=="user")] | last) // ($e | last) // {}) | .installPath // empty' "$ip" 2>/dev/null || true)"
     else
+      python3 -c 'import json,sys; sys.exit(0 if isinstance(json.load(open(sys.argv[1])).get("plugins"),dict) else 1)' "$ip" >/dev/null 2>&1 || bad=1
       cache="$(python3 -c 'import json,sys
 e=json.load(open(sys.argv[1])).get("plugins",{}).get("strawhats@strawhats",[])
 u=[x for x in e if x.get("scope")=="user"]
@@ -284,7 +287,8 @@ x=(u or e or [{}])[-1]
 print(x.get("installPath",""))' "$ip" 2>/dev/null || true)"
     fi
   fi
-  if [[ -n "$cache" && -d "$cache/hooks" ]]; then      # the plugin cache only changes on install.sh / plugin update
+  if (( bad )); then echo "warn plugin cache: installed_plugins.json unreadable"
+  elif [[ -n "$cache" && -d "$cache/hooks" ]]; then      # the plugin cache only changes on install.sh / plugin update
     local sum='(cd "$1/hooks" && find . -type f | sort | xargs -r cat | cksum)'
     if [[ "$(bash -c "$sum" _ "$cache")" == "$(bash -c "$sum" _ "$ROOT")" ]]; then echo "ok   plugin cache hooks match this clone"
     else echo "warn plugin cache hooks differ from this clone (guards may be stale): re-run $ROOT/install.sh"; fi

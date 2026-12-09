@@ -18,12 +18,17 @@ sd="$(dirname "$common")/.strawhats"
 # only the session that started this run (its transcript ran `strawhats start`)
 [[ -n "$transcript" && -f "$transcript" ]] && grep -q 'strawhats start' "$transcript" || exit 0
 
-# a member (not Luffy) with an open task (a start row with no later done row) is mid-work: allow this stop
-if [[ -f "$sd/TASKS.md" ]] && awk -F'|' '
-  { w=$4; e=$5; gsub(/ /,"",w); gsub(/ /,"",e) }
+# a member (not Luffy) with an open task (a start row with no later done row) is mid-work: allow this stop,
+# but only if its last start/tick is younger than STRAWHATS_TASK_TTL_MIN (default 30): an abandoned task must not exempt forever
+ttl="${STRAWHATS_TASK_TTL_MIN:-30}"; [[ "$ttl" =~ ^[0-9]+$ ]] || ttl=30
+if [[ -f "$sd/TASKS.md" ]] && who="$(awk -F'|' -v now="$(date +%s)" -v ttl="$ttl" '
+  { w=$4; e=$5; t=$2; gsub(/ /,"",w); gsub(/ /,"",e); gsub(/ /,"",t) }
   w=="luffy" { next }   # Luffy'"'"'s own run task never counts as "a member mid-work"
-  e=="start" { open[w]=1 } e=="done" { delete open[w] }
-  END { for (k in open) exit 0; exit 1 }' "$sd/TASKS.md"; then exit 0; fi
+  e=="start" { open[w]=1; last[w]=t } e=="tick" && (w in open) { last[w]=t } e=="done" { delete open[w]; delete last[w] }
+  END { for (k in open) if (now - last[k] < ttl*60) { print k; exit 0 } exit 1 }' "$sd/TASKS.md")"; then
+  printf -- '- `%s` **stop-guard**: allowed stop, %s has an open task younger than %sm\n' "$(date '+%F %T')" "$who" "$ttl" >> "$sd/.stop-guard.log"
+  exit 0
+fi
 
 # loop guard: count consecutive blocks; reset whenever STATUS.md shows progress
 mark="$(stat -c %Y "$sd/STATUS.md" 2>/dev/null || stat -f %m "$sd/STATUS.md" 2>/dev/null || echo 0)"
