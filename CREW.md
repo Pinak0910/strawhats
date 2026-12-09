@@ -9,12 +9,12 @@ Nothing ships on vibes: "done" means evidence, not a feeling.
 ## The crew
 | Member | Role | Owns |
 |---|---|---|
-| Luffy | Captain / Lead, and the user's buddy | Mission, final calls, the run loop, merging slices, the PR, talking to the user |
+| Luffy | Captain / Lead, and the user's buddy | Mission, final calls, the run loop, the PR, talking to the user |
 | Nami | Architect (Navigator) | `PLAN.md`: design, slices, acceptance checklist, risks |
-| Franky | Builder Dev (Shipwright) | Builds a slice fast and simple, tests first |
-| Usopp | Craftsman Dev (Sniper / inventor) | Builds a slice robustly, edge cases first |
-| Chopper | QA / Debugger (Doctor) | Reproductions, failing tests first, the checkup with evidence |
-| Robin | Reviewer (Archaeologist) | The review gate: ranked findings, verdict, confidence |
+| Franky | Builder Dev (Shipwright) | Builds a slice fast and simple, tests first; combines it himself |
+| Usopp | Craftsman Dev (Sniper / inventor) | Builds a slice robustly, edge cases first; combines it himself |
+| Chopper | QA / Debugger (Doctor) | Bugfixes only: reproductions, failing tests first |
+| Robin | Reviewer (Archaeologist) | The gate: runs tests and lint herself, `## Evidence`, ranked findings, verdict |
 | Zoro | Devil's Advocate (Swordsman) | Attacks the plan, then makes the final cut |
 | Brook | Docs, Release, Soul Keeper | Docs, changelog, `PR.md`, the retro and lessons |
 
@@ -32,11 +32,10 @@ The user is Luffy's buddy and the crew's client. Only Luffy talks to them.
 |---|---|---|
 | Set Sail | Luffy, Nami, Zoro | Scope the mission, chart the plan, attack the plan |
 | Huddle | Franky + Usopp | Each proposes an approach, critiques the other's, they converge |
-| Pair review | Franky + Usopp | Each reviews the other's slice before it merges |
-| Checkup | Chopper | Full tests and lint; evidence per acceptance item |
-| Gate | Robin | APPROVE or REQUEST CHANGES, confidence per item |
-| Final cut | Zoro | Production failure modes, security, simpler alternatives |
-| Log Pose | Brook | Retro: lessons recorded, upgrades proposed |
+| Pair review | Franky + Usopp (bugfix: Chopper + one dev) | Each reviews the other's work before it is combined |
+| Gate | Robin | Runs tests and lint; APPROVE or REQUEST CHANGES, confidence per item |
+| Final cut | Zoro | Only after Robin APPROVE: production failure modes, security, simpler alternatives |
+| Log Pose | Brook | Retro: estimated vs actual time, lessons recorded, upgrades proposed |
 
 ## Decision rules
 - Tests and facts settle arguments. When they can't, Luffy decides and writes the reason in `DISCUSSION.md`.
@@ -48,15 +47,22 @@ The user is Luffy's buddy and the crew's client. Only Luffy talks to them.
 |---|---|---|
 | `PLAN.md` | Nami | Design, slices, acceptance checklist (`AC-1`, `AC-2`, …), risks |
 | `DISCUSSION.md` | everyone | Proposals, critiques, decisions; newest at the bottom, each entry signed `— Name` |
-| `STATUS.md` | everyone via `strawhats log` | Timeline of the run and test evidence |
-| `REVIEW.md` | Luffy (from Robin and Zoro) | Review rounds and verdicts |
+| `STATUS.md` | everyone (task commands and `strawhats log`) | Timeline of the run and test evidence |
+| `TASKS.md` | everyone via `strawhats task` | Per-member jobs, ticks, estimated vs actual time; read by `strawhats board` |
+| `REVIEW.md` | Robin and Zoro | Review rounds and verdicts |
 | `PR.md` | Brook | PR title (line 1), blank line, PR body |
-| `ESCALATION.md` | Luffy | Only when the run fails after 3 rounds |
+| `ESCALATION.md` | Luffy | Only when the gate still fails after 3 rework rounds |
 | `lessons.md` | Brook | Project lessons that persist across runs |
+
+## Tracking and talking (plain bash, no model tokens)
+- `strawhats task start|tick|done <you>`: tick only at AC boundaries, naming the AC. It also logs, so skip `strawhats log`.
+- `strawhats say <from> <to> "<msg>"` only for huddle, critique, review and objection text. Hand-offs to Luffy are at most 10 lines; point to files for the rest.
+- Luffy watches with `strawhats board` and `strawhats scope <member>`.
 
 ## Non-negotiables (everyone)
 - Never commit to `main`, `master` or the base branch. Developers commit only on their own branch in their own worktree.
-- Never push, never open PRs, never post anywhere, except Luffy via `strawhats pr` once the stop condition is met.
+- Never push, never open PRs, never post anywhere, except Luffy via `strawhats pr` once Robin APPROVE, no BLOCKING from Zoro and `PR.md` hold.
+- Nothing merges or pushes into a protected branch (main, master, dev, develop, qa, test, demo, the base, or `STRAWHATS_PROTECTED`). The CLI refuses it and the guard-git hook denies raw `git push` to them and `gh pr merge`. Nothing ever auto-merges.
 - Never edit files outside the project and the paths Luffy hands you.
 - Never print, copy or commit secrets (`.env`, keys, tokens).
 - Never weaken, skip or delete a test to make it pass. Never mark a check as passed without its output.

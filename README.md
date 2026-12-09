@@ -12,12 +12,12 @@ change, and it stops only when it has opened a PR it stands behind, or has a cle
 
 | Member | Role | In one line |
 |---|---|---|
-| **Luffy** | Captain / Lead, your buddy | Owns the mission, makes the calls, merges, opens the PR, talks to you |
+| **Luffy** | Captain / Lead, your buddy | Owns the mission, makes the calls, opens the PR, talks to you |
 | **Nami** | Architect | Charts `PLAN.md`: design, slices, acceptance checklist |
-| **Franky** | Builder Dev | Fast, simple, test-first |
-| **Usopp** | Craftsman Dev | Edge cases, robustness; Franky's companion and reviewer |
-| **Chopper** | QA / Debugger | Failing tests first, then evidence for every acceptance item |
-| **Robin** | Reviewer | Fresh-context review gate with a verdict and confidence |
+| **Franky** | Builder Dev | Fast, simple, test-first; combines his own slice |
+| **Usopp** | Craftsman Dev | Edge cases, robustness; Franky's companion and reviewer; combines his own slice |
+| **Chopper** | QA / Debugger | Bugfixes only: reproduces with a failing test |
+| **Robin** | Reviewer | Fresh-context gate: runs tests and lint herself, evidence table, verdict |
 | **Zoro** | Devil's Advocate | Attacks the plan, then the result |
 | **Brook** | Docs, Release, Soul Keeper | Docs, PR text, and the retro that makes the crew evolve |
 
@@ -48,30 +48,47 @@ It is safe to re-run.
 | Talk it through with Luffy first, then sail | `/strawhats` (or `/strawhats <rough idea>`) |
 | Inside Claude Code, in any project | `/strawhats:go "<requirement>"` |
 | Without pushing or opening a PR | `/strawhats:go --local "<requirement>"` |
-| From any terminal (headless) | `strawhats "<requirement>"` |
+| From any terminal (headless) | `strawhats go "<requirement>"` |
 | Check a run | `strawhats status` |
+| Watch progress (no tokens) | `strawhats board` (or `strawhats board --watch`) |
 
 Headless runs use `--permission-mode acceptEdits` with an allowlist of git, gh and common build and test
 tools. Add more tools with `STRAWHATS_EXTRA_TOOLS="Bash(docker:*)"`. The model defaults to opus; set
-`STRAWHATS_MODEL` to change it.
+`STRAWHATS_MODEL` to change it. Every member, headless Luffy included, runs at `effort: medium`; `STRAWHATS_EFFORT` overrides it for headless runs.
+
+### Progress, logs and drift (plain bash, no model tokens)
+
+| Command | What it does |
+|---|---|
+| `strawhats task start <member> "<job>" --eta <N>m [--steps <N>]` | Start a job; `task tick <member> "AC-x: note"` marks an AC done; `task done <member>` records actual vs estimated time in `.strawhats/TASKS.md` |
+| `strawhats say <from> <to> "<msg>"` | Signed, timestamped entry in `DISCUSSION.md`; refuses more than 10 lines |
+| `strawhats board [--watch]` | Per-member progress bars, ⚠️ overdue, 💤 stalled, run phase, last 5 log lines |
+| `strawhats scope <franky\|usopp\|chopper>` | Lists files changed outside that member's `Owns:` slice in `PLAN.md` |
+| `strawhats log <member> "<msg>"` | STATUS.md work log |
+
+Env: `STRAWHATS_STALL_MIN` (minutes without a tick before 💤, default 5), `STRAWHATS_BOARD_INTERVAL` (watch refresh seconds, default 5). Old runs, `TASKS.md` included, move to `.strawhats/runs/` when a new run starts.
 
 ## How a run works
 
+**Feature flow:**
 1. **Luffy** reads the project, classifies the task (feature, bugfix, refactor, tests, docs or review) and creates `strawhats/<slug>` in an isolated worktree. Your checkout is never touched.
-2. **Nami** writes the plan. **Zoro** attacks it.
-3. **Chopper** writes failing tests first.
-4. **Franky** and **Usopp** huddle, each builds a slice in their own worktree, and they review each other's code before merging.
-5. **Chopper** runs the checkup. **Robin** reviews from a fresh context. **Zoro** makes the final cut.
-6. Anything that fails goes back to the developers, for at most 3 rounds.
-7. On success, **Brook** writes the docs and the PR text, and **Luffy** opens a draft PR.
-8. After 3 failed rounds, Luffy writes `.strawhats/ESCALATION.md` instead.
-9. **Brook** runs the retro. Lessons go into each member's journal in `memory/`, proposed as a PR to *this* repo.
+2. **Nami** writes the plan, with an `Owns:` line per slice. **Zoro** attacks it.
+3. **Franky** and **Usopp** huddle, each builds a slice in their own worktree, they review each other's code, fix, and each combines their own slice with `strawhats merge <self>`. Luffy runs `strawhats scope` after each hand-off.
+4. **Robin** is the gate: she runs the tests and lint herself and returns an evidence table. Only after Robin APPROVE does **Zoro** make the final cut.
+5. **Brook** writes the docs and `PR.md`, and **Luffy** opens a draft PR: only after Robin APPROVE, no BLOCKING from Zoro, and `PR.md` exists. Developers never open PRs.
+6. **Brook** runs the retro, including estimated vs actual time per member. Lessons go into each member's journal in `memory/`, proposed as a PR to *this* repo.
+
+**Bugfix flow:** the same, but Chopper and one dev (Luffy picks, and logs why) huddle. Chopper reproduces with a failing test, the dev fixes, and they review each other. Chopper is not in the feature flow.
+
+**Rework loop:** Robin or Zoro rejections go back to the devs (and Chopper on bugs) for at most 3 rounds. After that Luffy writes `.strawhats/ESCALATION.md` instead of a PR. Hand-offs to Luffy are at most 10 lines plus file paths.
 
 Run files live in `<project>/.strawhats/`. It is excluded from git through `.git/info/exclude`, never committed.
 
 ## Safety rails
 
 - Never commits to main, master or the base branch. Developers commit only on their own branch.
+- Protected branches (`STRAWHATS_PROTECTED`, default main master dev develop qa test demo, plus the run's base): the CLI refuses any merge or push into them, and the `guard-git` PreToolUse hook denies raw `git push` to them and any `gh pr merge`. Crew-internal branch combining stays allowed.
+- `STRAWHATS_AUTO_MERGE` is reserved and does nothing yet. Nothing ever auto-merges.
 - The only outward action is the final push and draft PR, and only after every gate passes.
 - Robin and Zoro are read-only. Tests are never weakened to get a green run.
 - A Stop hook keeps the crew working until a PR, a local finish, or an escalation exists. It gives up after 3 blocks with no progress.
@@ -93,7 +110,7 @@ souls/luffy.md    Luffy's soul (the main session)
 agents/           the other 7 souls (subagents)
 memory/           journals + proposals (the crew's memory)
 playbooks/        per-task-type adjustments
-hooks/            Stop guard
+hooks/            Stop guard, guard-git (protected-branch push guard)
 bin/strawhats     CLI used by the crew and by you
 install.sh        one-command setup
 ```
