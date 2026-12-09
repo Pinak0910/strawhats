@@ -55,14 +55,14 @@ board_line() { printf '%s\n' "$OUT" | grep -m1 "^$1" || fail "board has no line 
 
 # ---------- AC-2: headless go ----------
 test_ac2_go_uses_medium_effort_and_opus() {
-  new_repo; : > "$CALLS"
+  new_repo; "$SH" state aborted >/dev/null; : > "$CALLS"
   run "$SH" go "do the thing"; assert_rc 0
   file_has "$CALLS" "claude -p /strawhats:go do the thing"
   file_has "$CALLS" "--effort medium"
   file_has "$CALLS" "--model opus"
 }
 test_ac2_go_effort_override_and_quoted_requirement() {
-  new_repo; : > "$CALLS"
+  new_repo; "$SH" state aborted >/dev/null; : > "$CALLS"
   STRAWHATS_EFFORT=high run "$SH" "do another thing"; assert_rc 0
   file_has "$CALLS" "--effort high"
   file_has "$CALLS" "/strawhats:go do another thing"
@@ -494,14 +494,31 @@ test_fix7_hook_deny_message_hints_stale_run() {
   hook "git push origin main"; assert_rc 2; assert_has "(stale run? strawhats state aborted)"
   hook "gh pr merge 5";        assert_rc 2; assert_has "(stale run? strawhats state aborted)"
 }
-test_fix8_unquoted_multiword_requirement_goes_to_go() {
-  new_repo; : > "$CALLS"
-  run "$SH" add dark mode; assert_rc 0
-  file_has "$CALLS" "claude -p /strawhats:go add dark mode"
-  : > "$CALLS"
-  run "$SH" tsk; assert_rc_ne 0; assert_has "unknown command: tsk"          # a single unknown word is still a typo
+test_fix8_unknown_first_word_always_dies() {
+  new_repo "demo"; "$SH" state aborted >/dev/null
+  local a
+  for a in "tsk" "merg franky" "taks tick franky x" "add dark mode"; do
+    : > "$CALLS"
+    # shellcheck disable=SC2086
+    run "$SH" $a; assert_rc_ne 0; assert_has "unknown command: ${a%% *}"
+    [[ ! -s "$CALLS" ]] || fail "claude was called for '$a': $(cat "$CALLS")"
+  done
+  : > "$CALLS"; run "$SH" taks tick franky "AC-3: x"; assert_rc_ne 0; assert_has "unknown command: taks"
   [[ ! -s "$CALLS" ]] || fail "claude was called: $(cat "$CALLS")"
-  STRAWHATS_HEADLESS=1 run "$SH" add dark mode; assert_rc_ne 0; assert_has "nested run refused"
+  run "$SH" go add dark mode; assert_rc 0                                   # unquoted needs 'go'
+  file_has "$CALLS" "claude -p /strawhats:go add dark mode"
+  STRAWHATS_HEADLESS=1 run "$SH" go add dark mode; assert_rc_ne 0; assert_has "nested run refused"
+}
+test_fix8_go_refuses_while_run_active() {
+  new_repo; local st
+  for st in running waiting; do
+    "$SH" state "$st" >/dev/null; : > "$CALLS"
+    run "$SH" go "another thing"; assert_rc_ne 0; assert_has "a run is already active"
+    run "$SH" "another thing"; assert_rc_ne 0; assert_has "a run is already active"
+    [[ ! -s "$CALLS" ]] || fail "claude was called in state $st: $(cat "$CALLS")"
+  done
+  "$SH" state aborted >/dev/null
+  run "$SH" go "another thing"; assert_rc 0
 }
 
 run_tests "${1:-}"

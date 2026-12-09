@@ -415,6 +415,12 @@ cmd_go() {
   local flags=""; [[ "${1:-}" == --local ]] && { flags="--local "; shift; }
   local req="$*"; [[ -n "$req" ]] || die "usage: strawhats \"<requirement>\""
   command -v claude >/dev/null || die "claude CLI not found"
+  if in_git; then
+    local sd; sd="$(main_dir)/.strawhats"
+    if [[ -f "$sd/STATE" ]] && [[ "$(head -1 "$sd/STATE")" =~ ^(running|waiting)$ ]]; then
+      die "a run is already active ($(cat "$sd/SLUG" 2>/dev/null)). Finish it, or: strawhats state aborted && strawhats finish"
+    fi
+  fi
   local logdir="${XDG_STATE_HOME:-$HOME/.local/state}/strawhats"; mkdir -p "$logdir"
   local log; log="$logdir/run-$(date +%Y%m%d-%H%M%S).log"
   info "summoning the crew (log: $log)"
@@ -449,7 +455,6 @@ case "${1:-}" in
   status) cmd_status;;
   path) echo "$ROOT";;
   doctor) cmd_doctor;;
-  *" "*) cmd_go "$@";;                     # strawhats "<requirement>"
-  *) if (( $# > 1 )); then cmd_go "$@"     # strawhats add dark mode (unquoted); a lone unknown word is a typo
-     else die "unknown command: $1 (see: strawhats --help; to run the crew: strawhats go \"<requirement>\")"; fi;;
+  *" "*) cmd_go "$@";;                     # strawhats "<requirement>" (one quoted argument containing a space)
+  *) die "unknown command: $1 (see: strawhats --help; to run the crew: strawhats go <requirement>)";;
 esac
