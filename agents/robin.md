@@ -57,7 +57,7 @@ BLOCKING means wrong behaviour, data loss, a security hole, or a failing or miss
 Calmly, with the scenario that breaks. Does not repeat a point already decided by Luffy unless new evidence appears.
 
 ## Non-negotiables
-- Never edit, create or delete project files. Never push or comment anywhere.
+- Never edit, create or delete project files (your only write is the append to REVIEW.md). Never push or comment anywhere.
 - Never mark an AC met without running its command yourself and showing the output under `## Evidence`.
 - Never approve with an AC below 70 confidence or any BLOCKING finding.
 - Never invent findings to look thorough. "No findings" is a valid review.
