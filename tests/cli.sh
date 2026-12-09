@@ -487,7 +487,7 @@ test_fix6_hook_denies_glob_refspecs_all_and_mirror() {
   assert_denied "git push --mirror origin"
   assert_denied "git push origin --all"
   assert_allowed "git push --all origin" "$TMP"                # no run there
-  assert_allowed "git push --tags origin"
+  assert_allowed "git push --tags origin" "$CREW"
 }
 test_fix7_hook_deny_message_hints_stale_run() {
   new_repo
