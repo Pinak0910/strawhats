@@ -20,12 +20,12 @@ sd="$(dirname "$common")/.strawhats"
 
 # a member (not Luffy) with an open task (a start row with no later done row) is mid-work: allow this stop,
 # but only if its last start/tick is younger than STRAWHATS_TASK_TTL_MIN (default 30): an abandoned task must not exempt forever
-ttl="${STRAWHATS_TASK_TTL_MIN:-30}"; [[ "$ttl" =~ ^[0-9]+$ ]] || ttl=30
+ttl="${STRAWHATS_TASK_TTL_MIN:-30}"; [[ "$ttl" =~ ^[0-9]+$ ]] && (( 10#$ttl > 0 )) || ttl=30
 if [[ -f "$sd/TASKS.md" ]] && who="$(awk -F'|' -v now="$(date +%s)" -v ttl="$ttl" '
   { w=$4; e=$5; t=$2; gsub(/ /,"",w); gsub(/ /,"",e); gsub(/ /,"",t) }
   w=="luffy" { next }   # Luffy'"'"'s own run task never counts as "a member mid-work"
   e=="start" { open[w]=1; last[w]=t } e=="tick" && (w in open) { last[w]=t } e=="done" { delete open[w]; delete last[w] }
-  END { for (k in open) if (now - last[k] < ttl*60) { print k; exit 0 } exit 1 }' "$sd/TASKS.md")"; then
+  END { for (k in open) if (now - last[k] >= 0 && now - last[k] < ttl*60) { print k; exit 0 } exit 1 }' "$sd/TASKS.md")"; then
   printf -- '- `%s` **stop-guard**: allowed stop, %s has an open task younger than %sm\n' "$(date '+%F %T')" "$who" "$ttl" >> "$sd/.stop-guard.log"
   exit 0
 fi

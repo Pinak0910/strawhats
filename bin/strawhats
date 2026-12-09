@@ -276,10 +276,10 @@ cmd_doctor() {
   local bad=0
   if [[ -f "$ip" ]]; then
     if command -v jq >/dev/null; then
-      jq -e '(.plugins | type) == "object"' "$ip" >/dev/null 2>&1 || bad=1
+      jq -e '(.plugins | type) == "object" and ((.plugins["strawhats@strawhats"] // []) | type == "array" and all(type == "object"))' "$ip" >/dev/null 2>&1 || bad=1
       cache="$(jq -r '(.plugins["strawhats@strawhats"] // []) as $e | (([$e[] | select(.scope=="user")] | last) // ($e | last) // {}) | .installPath // empty' "$ip" 2>/dev/null || true)"
     else
-      python3 -c 'import json,sys; sys.exit(0 if isinstance(json.load(open(sys.argv[1])).get("plugins"),dict) else 1)' "$ip" >/dev/null 2>&1 || bad=1
+      python3 -c 'import json,sys; p=json.load(open(sys.argv[1])).get("plugins"); e=p.get("strawhats@strawhats",[]) if isinstance(p,dict) else None; sys.exit(0 if isinstance(e,list) and all(isinstance(x,dict) for x in e) else 1)' "$ip" >/dev/null 2>&1 || bad=1
       cache="$(python3 -c 'import json,sys
 e=json.load(open(sys.argv[1])).get("plugins",{}).get("strawhats@strawhats",[])
 u=[x for x in e if x.get("scope")=="user"]
