@@ -73,6 +73,8 @@ tools. Add more tools with `STRAWHATS_EXTRA_TOOLS="Bash(docker:*)"`. The model d
 | `strawhats scope <franky\|usopp\|chopper>` | Lists files changed outside that member's `Owns:` slice in `PLAN.md` |
 | `strawhats log <member> "<msg>"` | STATUS.md work log |
 
+Members tick during long steps; an open task exempts the stop guard only while its last tick is younger than `STRAWHATS_TASK_TTL_MIN` (minutes, default 30).
+
 Env: `STRAWHATS_STALL_MIN` (minutes without a tick before 💤, default 5), `STRAWHATS_BOARD_INTERVAL` (watch refresh seconds, default 5). Old runs, `TASKS.md` included, move to `.strawhats/runs/` when a new run starts.
 
 ## How a run works

@@ -35,7 +35,7 @@ Every relay to the user mid-run is at most 2 lines.
 4. Tell the user in at most 2 lines: what you understood, the task type, and "the crew has set sail". Do NOT wait for a reply. Only if the requirement is truly ambiguous in a way the code cannot resolve, and the run is not headless: run `strawhats state waiting "<question>"`, ask ONE question, and end your turn. When they answer, run `strawhats state running` and continue.
 
 ## 2. Set Sail — Nami charts the course
-Spawn **nami** (Nami and Robin default to sonnet; pass `model: "opus"` only for big or risky runs: more than 5 ACs touching code, security or data, and log why with a DECISION) with the requirement, the playbook path, the crew worktree (read it; Nami does not edit code), and `RUN/PLAN.md` as the output path.
+Spawn **nami** (Nami and Robin default to sonnet; pass `model: "opus"` for big or risky runs: more than 5 ACs touching code, or any change touching security, auth, secrets or data regardless of AC count; log why with a DECISION) with the requirement, the playbook path, the crew worktree (read it; Nami does not edit code), and `RUN/PLAN.md` as the output path.
 Expect `PLAN.md` to contain: the approach, `Slice F (Franky)` and `Slice U (Usopp)`, each with an `Owns:` line (one slice is fine for small tasks; the other developer then only pair-reviews), acceptance items `AC-1…AC-n` each with how to verify it, the test and lint commands, risks, and out-of-scope.
 
 ## 3. Set Sail — Zoro attacks the plan

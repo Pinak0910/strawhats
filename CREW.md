@@ -57,6 +57,7 @@ The user is Luffy's buddy and the crew's client. Only Luffy talks to them.
 
 ## Tracking and talking (plain bash, zero model tokens for the CLI itself; each member call is still one turn)
 - `strawhats task start|tick|done <you>`: tick only at AC boundaries, naming the AC (Robin, Zoro and Brook tick per phase, naming the phase). It also logs, so skip `strawhats log`.
+- Tick during long steps too: an open task only exempts the stop guard while its last start/tick is younger than `STRAWHATS_TASK_TTL_MIN` (default 30).
 - `strawhats say <from> <to> "<msg>"` only for huddle, critique, review and objection text. Hand-offs to Luffy are at most 10 lines; point to files for the rest.
 - You watch with `strawhats board --watch`; Luffy runs `strawhats board` once before the gate and `strawhats scope <member>` after each hand-off.
 
