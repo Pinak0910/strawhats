@@ -18,9 +18,10 @@ sd="$(dirname "$common")/.strawhats"
 # only the session that started this run (its transcript ran `strawhats start`)
 [[ -n "$transcript" && -f "$transcript" ]] && grep -q 'strawhats start' "$transcript" || exit 0
 
-# a member with an open task (a start row with no later done row) is mid-work: allow this stop
+# a member (not Luffy) with an open task (a start row with no later done row) is mid-work: allow this stop
 if [[ -f "$sd/TASKS.md" ]] && awk -F'|' '
   { w=$4; e=$5; gsub(/ /,"",w); gsub(/ /,"",e) }
+  w=="luffy" { next }   # Luffy'"'"'s own run task never counts as "a member mid-work"
   e=="start" { open[w]=1 } e=="done" { delete open[w] }
   END { for (k in open) exit 0; exit 1 }' "$sd/TASKS.md"; then exit 0; fi
 
