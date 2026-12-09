@@ -19,12 +19,14 @@
 #   strawhats pr [--ready]               push the crew branch and open a (draft) PR from .strawhats/PR.md
 #   strawhats finish                     remove run worktrees (branches are kept)
 #   strawhats learn-start | learn-finish Brook's retro: propose journal updates as a PR to the crew repo
+#   strawhats active                     exit 0 if a run is active here (running/waiting, STATUS.md fresher than STRAWHATS_STALE_HOURS), 1 if not
 #   strawhats status | path | doctor
 #
 # env: STRAWHATS_PROTECTED (branches nothing may merge/push into; default main master dev develop qa test demo + the run's base)
 #      STRAWHATS_AUTO_MERGE (reserved, off, does nothing) · STRAWHATS_EFFORT (default medium) · STRAWHATS_MODEL (default opus)
 #      STRAWHATS_STALL_MIN (board: minutes without a tick before a member is flagged stalled, default 5)
 #      STRAWHATS_BOARD_INTERVAL (board --watch refresh seconds, default 5)
+#      STRAWHATS_STALE_HOURS (a running/waiting run whose STATUS.md is older than this is stale, not active; default 6)
 set -euo pipefail
 
 # Crew home = the git clone (journals and lessons live there). The plugin's cached copy may also
@@ -60,6 +62,18 @@ member() {   # validate a member name, print it normalised
   echo "$m"
 }
 
+# run_state <sd>: the run's state word, empty when there is none
+run_state() { head -1 "$1/STATE" 2>/dev/null || true; }
+# run_active <sd>: running/waiting AND STATUS.md touched within STRAWHATS_STALE_HOURS (a crashed run stops blocking).
+# The one definition of "active": guard-git.sh, stop-guard.sh, start and go all ask `strawhats active`.
+run_active() {
+  [[ "$(run_state "$1")" =~ ^(running|waiting)$ ]] || return 1
+  local h="${STRAWHATS_STALE_HOURS:-6}" m; [[ "$h" =~ ^[0-9]+$ ]] || h=6
+  m="$(stat -c %Y "$1/STATUS.md" 2>/dev/null)" || return 1
+  (( $(date +%s) - m <= h * 3600 ))
+}
+cmd_active() { in_git || return 1; run_active "$(main_dir)/.strawhats"; }
+
 # ---------- protected branches (defined once; the CLI and hooks/guard-git.sh both ask here) ----------
 is_protected() {
   local ref="${1#+}" list p pats; ref="${ref#refs/heads/}"
@@ -82,6 +96,7 @@ cmd_log() {
 cmd_state() {
   local v="${1:?state}"; shift || true
   case "$v" in running|waiting|escalated|done-local|aborted) ;; *) die "unknown state: $v";; esac
+  [[ "$v" != aborted || "${STRAWHATS_HEADLESS:-}" != 1 ]] || die "only your buddy can abort a run (not the crew inside a headless run)"
   ctx; printf '%s\n%s\n' "$v" "$*" > "$SD/STATE"; cmd_log luffy "state -> $v ${*:+($*)}"
 }
 
@@ -101,7 +116,7 @@ cmd_start() {
   git rev-parse --verify -q HEAD >/dev/null || die "repository has no commits yet; commit something first (or use --init in an empty folder)"
   MAIN="$(main_dir)"; SD="$MAIN/.strawhats"; mkdir -p "$SD/wt" "$SD/runs"
   grep -qxF '/.strawhats/' "$MAIN/.git/info/exclude" 2>/dev/null || echo '/.strawhats/' >> "$MAIN/.git/info/exclude"
-  if [[ -f "$SD/STATE" ]] && [[ "$(head -1 "$SD/STATE")" =~ ^(running|waiting)$ ]]; then
+  if run_active "$SD"; then
     die "a run is already active ($(cat "$SD/SLUG")). Finish it, or: strawhats state aborted && strawhats finish"
   fi
   [[ -n "$base" ]] || base="$(default_branch "$MAIN")"
@@ -245,6 +260,9 @@ cmd_status() {
   local sd; sd="$(main_dir)/.strawhats"; [[ -f "$sd/STATE" ]] || { echo "no StrawHats run here"; return; }
   echo "run:    $(cat "$sd/SLUG")"; echo "branch: $(cat "$sd/BRANCH") (base $(cat "$sd/BASE"))"
   echo "state:  $(tr '\n' ' ' < "$sd/STATE")"; echo "folder: $sd"
+  if [[ "$(run_state "$sd")" =~ ^(running|waiting)$ ]] && ! run_active "$sd"; then
+    echo "stale:  STATUS.md is older than ${STRAWHATS_STALE_HOURS:-6}h, so this run no longer blocks anything. Resume it, or: strawhats state aborted && strawhats finish"
+  fi
 }
 
 cmd_doctor() {
@@ -252,6 +270,12 @@ cmd_doctor() {
   for c in git claude; do command -v "$c" >/dev/null && echo "ok   $c" || { echo "MISS $c"; ok=0; }; done
   command -v gh >/dev/null && { gh auth status >/dev/null 2>&1 && echo "ok   gh (logged in)" || echo "warn gh not logged in: runs finish locally, no PR"; } || echo "warn gh missing: runs finish locally, no PR"
   command -v jq >/dev/null && echo "ok   jq" || echo "warn jq missing: stop guard falls back to python3"
+  local cache; cache="$(ls -dt "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/strawhats/strawhats/*/ 2>/dev/null | head -1)"
+  if [[ -n "$cache" && -d "$cache/hooks" ]]; then      # the plugin cache only changes on install.sh / plugin update
+    local sum='(cd "$1/hooks" && find . -type f | sort | xargs cat | cksum)'
+    if [[ "$(bash -c "$sum" _ "$cache")" == "$(bash -c "$sum" _ "$ROOT")" ]]; then echo "ok   plugin cache hooks match this clone"
+    else echo "warn plugin cache hooks differ from this clone (guards may be stale): re-run $ROOT/install.sh"; fi
+  fi
   echo "home $ROOT"; (( ok ))
 }
 
@@ -417,7 +441,7 @@ cmd_go() {
   command -v claude >/dev/null || die "claude CLI not found"
   if in_git; then
     local sd; sd="$(main_dir)/.strawhats"
-    if [[ -f "$sd/STATE" ]] && [[ "$(head -1 "$sd/STATE")" =~ ^(running|waiting)$ ]]; then
+    if run_active "$sd"; then
       die "a run is already active ($(cat "$sd/SLUG" 2>/dev/null)). Finish it, or: strawhats state aborted && strawhats finish"
     fi
   fi
@@ -446,6 +470,7 @@ case "${1:-}" in
   say) shift; cmd_say "$@";;
   board) shift; cmd_board "$@";;
   scope) shift; cmd_scope "$@";;
+  active) cmd_active;;
   is-protected) shift; is_protected "${1:?ref}";;
   state) shift; cmd_state "$@";;
   pr) shift; cmd_pr "$@";;

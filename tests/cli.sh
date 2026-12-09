@@ -489,10 +489,56 @@ test_fix6_hook_denies_glob_refspecs_all_and_mirror() {
   assert_allowed "git push --all origin" "$TMP"                # no run there
   assert_allowed "git push --tags origin" "$CREW"
 }
-test_fix7_hook_deny_message_hints_stale_run() {
+test_z1_deny_message_does_not_teach_the_bypass() {
   new_repo
-  hook "git push origin main"; assert_rc 2; assert_has "(stale run? strawhats state aborted)"
-  hook "gh pr merge 5";        assert_rc 2; assert_has "(stale run? strawhats state aborted)"
+  hook "git push origin main"; assert_rc 2; assert_lacks "state aborted"; assert_lacks "stale run"
+  hook "gh pr merge 5";        assert_rc 2; assert_lacks "state aborted"
+}
+test_z1_state_aborted_refused_in_headless_run() {
+  new_repo
+  STRAWHATS_HEADLESS=1 run "$SH" state aborted; assert_rc_ne 0; assert_has "only your buddy can abort a run"
+  [[ "$(head -1 "$SD/STATE")" == running ]] || fail "state changed to $(head -1 "$SD/STATE")"
+  STRAWHATS_HEADLESS=1 run "$SH" state waiting "q"; assert_rc 0                 # other states stay allowed
+  run "$SH" state aborted; assert_rc 0                                          # the user's terminal can abort
+}
+# stale_run: backdate STATUS.md by N hours
+stale_run() { touch -d "$1 hours ago" "$SD/STATUS.md"; }
+test_z2_active_command_state_and_age() {
+  new_repo; local st
+  for st in running waiting; do "$SH" state "$st" >/dev/null; run "$SH" active; assert_rc 0; done
+  stale_run 7; run "$SH" active; assert_rc 1
+  STRAWHATS_STALE_HOURS=8 run "$SH" active; assert_rc 0
+  STRAWHATS_STALE_HOURS=2 run "$SH" active; assert_rc 1
+  touch "$SD/STATUS.md"; run "$SH" active; assert_rc 0                           # fresh again
+  "$SH" state done-local >/dev/null; run "$SH" active; assert_rc 1
+  cd "$TMP" && run "$SH" active; assert_rc 1                                     # not a git repo
+}
+test_z2_stale_run_stops_blocking_hook_go_and_start() {
+  new_repo; stale_run 7
+  assert_allowed "git push origin main"; assert_allowed "gh pr merge 5"
+  : > "$CALLS"; run "$SH" go "another thing"; assert_rc 0; file_has "$CALLS" "claude -p /strawhats:go another thing"
+  run "$SH" status; assert_has "stale"
+  run "$SH" start demo2; assert_rc 0                                              # start is not blocked either
+  assert_denied "git push origin main"                                            # the new run is fresh and guarded
+}
+test_z2_stale_run_stops_blocking_stop_guard() {
+  new_repo; local tr="$TMP/transcript.jsonl" j
+  echo 'ran: strawhats start demo' > "$tr"
+  j="$(jq -nc --arg c "$R" --arg t "$tr" '{cwd:$c,transcript_path:$t}')"
+  OUT="$("$REPO/hooks/stop-guard.sh" <<<"$j" 2>&1)"; RC=$?; assert_rc 2; assert_has "don't stop yet"
+  rm -f "$SD/.stop-blocks"; stale_run 7
+  OUT="$("$REPO/hooks/stop-guard.sh" <<<"$j" 2>&1)"; RC=$?; assert_rc 0
+}
+test_z4_install_chmods_guard_git() {
+  grep -E '^chmod \+x .*hooks/guard-git\.sh' "$REPO/install.sh" >/dev/null || fail "install.sh does not chmod hooks/guard-git.sh"
+}
+test_z3_doctor_warns_when_plugin_cache_differs() {
+  local c="$HOME/.claude/plugins/cache/strawhats/strawhats/0.1.0"
+  run "$SH" doctor; assert_lacks "plugin cache"                                    # no cache: quiet
+  mkdir -p "$c"; cp -r "$REPO/hooks" "$c/hooks"
+  run "$SH" doctor; assert_has "ok   plugin cache hooks match"
+  echo "# drift" >> "$c/hooks/guard-git.sh"
+  run "$SH" doctor; assert_has "warn plugin cache"; assert_has "install.sh"
 }
 test_fix8_unknown_first_word_always_dies() {
   new_repo "demo"; "$SH" state aborted >/dev/null
