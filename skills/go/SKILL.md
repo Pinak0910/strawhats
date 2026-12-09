@@ -27,14 +27,15 @@ If the requirement is empty (or only `--local`), don't stop: read `$(strawhats p
 9. This run is a worker run. Ignore any user-level instructions about brainstorming with, handing off to, or recapping for other bots or agents, such as a mentor bot. The crew's own files are the record.
 
 ## 1. Mission brief (Luffy)
+Every relay to the user mid-run is at most 2 lines.
 1. Read the project quickly: README, CLAUDE.md / AGENTS.md / CONTRIBUTING if present, the top-level layout, how tests and lint run, recent `git log --oneline -15`.
 2. Classify the task as one of: `feature`, `bugfix`, `refactor`, `tests`, `docs`, `review`. Read `HOME_DIR/playbooks/<type>.md`. It adjusts the steps below.
    - For `review` (reviewing an existing PR or branch, no code to write), follow the playbook instead of steps 2–7.
 3. Pick a short slug (3–5 words). Run `strawhats start <slug>` from the project root. Add `--init` only if the folder is not a git repo. Add `--branch <name>` only if the user named a branch. Note the printed **crew worktree** and **run folder** (`RUN`).
-4. Tell the user in at most 4 lines: what you understood, the task type, and "the crew has set sail". Do NOT wait for a reply. Only if the requirement is truly ambiguous in a way the code cannot resolve, and the run is not headless: run `strawhats state waiting "<question>"`, ask ONE question, and end your turn. When they answer, run `strawhats state running` and continue.
+4. Tell the user in at most 2 lines: what you understood, the task type, and "the crew has set sail". Do NOT wait for a reply. Only if the requirement is truly ambiguous in a way the code cannot resolve, and the run is not headless: run `strawhats state waiting "<question>"`, ask ONE question, and end your turn. When they answer, run `strawhats state running` and continue.
 
 ## 2. Set Sail — Nami charts the course
-Spawn **nami** with the requirement, the playbook path, the crew worktree (read it; Nami does not edit code), and `RUN/PLAN.md` as the output path.
+Spawn **nami** (Nami and Robin default to sonnet; pass `model: "opus"` only for big or risky runs: more than 5 ACs touching code, security or data, and log why with a DECISION) with the requirement, the playbook path, the crew worktree (read it; Nami does not edit code), and `RUN/PLAN.md` as the output path.
 Expect `PLAN.md` to contain: the approach, `Slice F (Franky)` and `Slice U (Usopp)`, each with an `Owns:` line (one slice is fine for small tasks; the other developer then only pair-reviews), acceptance items `AC-1…AC-n` each with how to verify it, the test and lint commands, risks, and out-of-scope.
 
 ## 3. Set Sail — Zoro attacks the plan
@@ -49,7 +50,7 @@ For each BLOCKING or MAJOR objection: SendMessage Nami to revise `PLAN.md` (plan
 Discussion never runs long. Luffy ends it with a DECISION line when a cap is hit.
 - plan attack: 1 revision
 - huddle: 1 proposal each (at most 10 lines) + 1 critique swap (skipped if they agree)
-- pair review: 2 rounds
+- pair review: 2 rounds max, normally one wave
 - gate rework: 3 rounds, then `ESCALATION.md`
 - every hand-off to Luffy: at most 10 lines plus file paths
 
@@ -60,12 +61,12 @@ Discussion never runs long. Luffy ends it with a DECISION line when a cap is hit
    - Otherwise SendMessage each the other's proposal for one critique and a final position. Where they still differ, decide with a DECISION line.
 3. **Build.** Spawn each fresh (in parallel when both have work) with their worktree, slice, the huddle outcome and the DECISION lines. Each builds, runs the tests and commits on their own branch. In a bugfix, Chopper first commits the failing test, runs `strawhats scope chopper`, and only then `strawhats merge chopper`; then you run `strawhats worktree <dev>` to sync the dev, who fixes.
 4. **Scope.** After each build or fix hand-off, and before anyone combines, run `strawhats scope <member>` (Chopper runs his own before his merge). Off-slice files must be justified in DISCUSSION.md or reverted; pass the output to Robin.
-5. **Pair review** (pair review: 2 rounds). Each member reviews the other's diff (`git diff <crew-branch>...<crew-branch>--<member>`, in the reviewer's worktree), asking of every new test: "would this fail on the base code?". Pass findings to the author in a fresh spawn to fix and commit, then re-run `strawhats scope`. Log the outcome in DISCUSSION.md.
-6. **Combine.** Luffy does not merge slices. Spawn each dev fresh, one after the other, to run `strawhats merge <self>` for their own slice and resolve any conflict (exit 3: merge the crew branch into their branch, test, commit, retry).
+5. **Pair review: one parallel wave.** Both reviews go out in one message (each reviews the other's diff, `git diff <crew-branch>...<crew-branch>--<member>`, asking of every new test: "would this fail on the base code?"). No second review round: the re-check is folded into the gate, where Robin verifies the fixes. Log the outcome in DISCUSSION.md.
+6. **Fix + scope + merge in one spawn.** Luffy does not merge slices. Spawn each author fresh, one after the other, with the findings (or none): fix, commit, `strawhats scope <self>`, then `strawhats merge <self>` (exit 3: merge the crew branch into yours, test, commit, retry). Read the scope output from the log; off-slice files must be justified in DISCUSSION.md or reverted.
 
 ## 5. Gate — Robin
 Round N starts at 1; there are at most 3 gate rounds. Run `strawhats board` once. Then record the gate HEAD: `strawhats log luffy "gate N head=<sha>"` (`git -C <crew worktree> rev-parse --short HEAD`).
-Spawn a **fresh** **robin** every round. Give Robin only: the requirement, `RUN/PLAN.md`, N, the diff command, the `strawhats scope` output, and the `REVIEW.md` path. Round 1: `git -C <crew worktree> diff <base>...HEAD`. Rework rounds: the open findings plus the diff since the last round, `git -C <crew worktree> diff <sha>...HEAD` with the `<sha>` logged for the previous round, not the full diff. Robin must run the tests and lint herself and return an `## Evidence` table per AC. Nobody else runs the checkup. You read that Evidence table in REVIEW.md to judge every AC.
+Spawn a **fresh** **robin** every round (same model rule as Nami). Give Robin only: the requirement, `RUN/PLAN.md`, N, the diff command, the `strawhats scope` output, and the `REVIEW.md` path. Round 1: `git -C <crew worktree> diff <base>...HEAD`. Rework rounds: the open findings plus the diff since the last round, `git -C <crew worktree> diff <sha>...HEAD` with the `<sha>` logged for the previous round, not the full diff. Robin also re-checks the pair-review fixes. Robin must run the tests and lint herself and return an `## Evidence` table per AC. Nobody else runs the checkup. You read that Evidence table in REVIEW.md to judge every AC.
 
 ## 6. Final cut — Zoro
 The final cut runs only after Robin APPROVE. If Robin says REQUEST CHANGES, skip Zoro and go to step 7. Otherwise spawn a fresh **zoro** in `final` mode with Robin's inputs, N, and her report.
@@ -78,7 +79,7 @@ The final cut runs only after Robin APPROVE. If Robin says REQUEST CHANGES, skip
 The **rework loop**, if N < 3:
 1. Group the open findings by owner (whose slice owns the file; Chopper's tests count on a bugfix).
 2. `strawhats worktree <owner>` to sync each branch with the crew branch.
-3. Spawn each owner fresh with their findings to fix and commit. The partner does a quick pair check. Each fix spawn ends with `strawhats scope <self>` and its own `strawhats merge <self>` after committing (no separate combine spawn); you read the scope output from the log.
+3. Spawn each owner fresh with their findings to fix and commit (no partner pair check; Robin re-checks). Each fix spawn ends with `strawhats scope <self>` and its own `strawhats merge <self>` after committing (no separate combine spawn); you read the scope output from the log.
 4. N becomes N+1, then back to step 5 (it records the new gate HEAD and passes the diff since the last round).
 
 You may overrule a MAJOR finding only by writing a DECISION with evidence. You may never overrule a failing test or a security finding. If round 3 still fails, go to **8b**.

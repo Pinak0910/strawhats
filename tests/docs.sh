@@ -25,8 +25,9 @@ test_ac1_agents_have_effort_medium_and_models_unchanged() {
   (( ${#AGENTS[@]} == 7 )) || fail "expected 7 agent files, found ${#AGENTS[@]}"
   local a; for a in "${AGENTS[@]}"; do grep -qx 'effort: medium' "$a" || fail "$a lacks the line 'effort: medium'"; done
   if git rev-parse --verify -q main >/dev/null; then
-    local d; d="$(git diff main -- agents | grep -E '^[-+]model:' || true)"
-    [[ -z "$d" ]] || fail "model lines changed: $d"
+    local d; d="$(git diff main -- agents | grep -E '^[-+]model:' | grep -vE '^-model: opus$|^\+model: sonnet$' || true)"
+    [[ -z "$d" ]] || fail "unexpected model changes: $d"
+    [[ "$(git diff main -- agents | grep -cE '^\+model: sonnet$')" -le 2 ]] || fail "more than 2 models changed"
   fi
 }
 test_ac10_go_skill_and_playbooks() {

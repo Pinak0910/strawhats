@@ -8,6 +8,8 @@ change, and it stops only when it has opened a PR it stands behind, or has a cle
 /strawhats:go "add CSV export to the reports page"
 ```
 
+> Tip: start each voyage in a fresh session (`/clear`, then `/strawhats`) to save tokens.
+
 ## The crew
 
 | Member | Role | In one line |
