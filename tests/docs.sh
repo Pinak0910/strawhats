@@ -24,11 +24,16 @@ AGENTS=(agents/*.md)
 test_ac1_agents_have_effort_medium_and_models_unchanged() {
   (( ${#AGENTS[@]} == 7 )) || fail "expected 7 agent files, found ${#AGENTS[@]}"
   local a; for a in "${AGENTS[@]}"; do grep -qx 'effort: medium' "$a" || fail "$a lacks the line 'effort: medium'"; done
-  if git rev-parse --verify -q main >/dev/null; then
-    local d; d="$(git diff main -- agents | grep -E '^[-+]model:' | grep -vE '^-model: opus$|^\+model: sonnet$' || true)"
-    [[ -z "$d" ]] || fail "unexpected model changes: $d"
-    [[ "$(git diff main -- agents | grep -cE '^\+model: sonnet$')" -le 2 ]] || fail "more than 2 models changed"
-  fi
+  git rev-parse --verify -q main >/dev/null || fail "no 'main' branch to diff agents against"
+  local base; base="$(git merge-base main HEAD)" || fail "no merge-base with main"
+  local f old new
+  for f in "${AGENTS[@]}"; do
+    old="$(git show "$base:$f" 2>/dev/null | grep -m1 '^model:')"; new="$(grep -m1 '^model:' "$f")"
+    case "$f" in
+      agents/nami.md|agents/robin.md) [[ "$old" == "model: opus" && "$new" == "model: sonnet" ]] || fail "$f must change model opus->sonnet (was '$old', now '$new')" ;;
+      *) [[ "$old" == "$new" ]] || fail "$f model changed unexpectedly ('$old' -> '$new')" ;;
+    esac
+  done
 }
 test_ac10_go_skill_and_playbooks() {
   need skills/go/SKILL.md "feature flow" "bugfix flow" "rework loop" "ESCALATION.md" "Robin APPROVE" "no BLOCKING" "PR.md" \
