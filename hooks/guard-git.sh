@@ -19,15 +19,10 @@ cmd="$(field tool_input.command)"; cwd="$(field cwd)"
 [[ -n "$cmd" && -n "$cwd" && -d "$cwd" ]] || exit 0
 
 SH="$(dirname "$0")/../bin/strawhats"
-deny() { echo "strawhats guard-git: $1. Crew rule: nothing is merged or pushed into a protected branch; the user merges the PR. (stale run? strawhats state aborted)" >&2; exit 2; }
+deny() { echo "strawhats guard-git: $1. Crew rule: nothing is merged or pushed into a protected branch; the user merges the PR." >&2; exit 2; }
 protected() { (cd "$dir" && "$SH" is-protected "$1" >/dev/null 2>&1); }
-# active <dir>: a run is running/waiting in the repo that contains <dir>
-active() {
-  local common sd
-  common="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
-  sd="$(dirname "$common")/.strawhats"
-  [[ -f "$sd/STATE" && "$(head -1 "$sd/STATE")" =~ ^(running|waiting)$ ]]
-}
+# active <dir>: a live (running/waiting, not stale) run in the repo that contains <dir>; one shared rule: `strawhats active`
+active() { (cd "$1" 2>/dev/null && "$SH" active >/dev/null 2>&1); }
 # flatten: drop heredoc bodies, and turn ; | & ( ) newline inside quotes into spaces so only real separators split
 flatten() {
   awk -v sq="'" '

@@ -14,6 +14,7 @@ common="$(git -C "$cwd" rev-parse --path-format=absolute --git-common-dir 2>/dev
 sd="$(dirname "$common")/.strawhats"
 [[ -f "$sd/STATE" ]] || exit 0
 [[ "$(head -1 "$sd/STATE")" == running ]] || exit 0
+(cd "$cwd" && "$(dirname "$0")/../bin/strawhats" active) >/dev/null 2>&1 || exit 0   # a stale (crashed) run never blocks
 # only the session that started this run (its transcript ran `strawhats start`)
 [[ -n "$transcript" && -f "$transcript" ]] && grep -q 'strawhats start' "$transcript" || exit 0
 
