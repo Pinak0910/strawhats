@@ -66,4 +66,8 @@ test_tok_docs() {
   need README.md "strawhats tokens" "luffy: n/a" "negative"
 }
 
+test_ac3_go_skill_security_anchor() {
+  need skills/go/SKILL.md "security, auth, secrets or data"
+}
+
 run_tests "${1:-}"
