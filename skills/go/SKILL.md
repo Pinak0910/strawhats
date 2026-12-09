@@ -50,7 +50,7 @@ For each BLOCKING or MAJOR objection: SendMessage Nami to revise `PLAN.md` (plan
 Discussion never runs long. Luffy ends it with a DECISION line when a cap is hit.
 - plan attack: 1 revision
 - huddle: 1 proposal each (at most 10 lines) + 1 critique swap (skipped if they agree)
-- pair review: 2 rounds max, normally one wave
+- pair review: 2 rounds max in total (normally one parallel wave)
 - gate rework: 3 rounds, then `ESCALATION.md`
 - every hand-off to Luffy: at most 10 lines plus file paths
 

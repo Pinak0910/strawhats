@@ -580,6 +580,8 @@ test_b1_stop_guard_allows_stop_while_member_task_open() {
   OUT="$("$REPO/hooks/stop-guard.sh" <<<"$j" 2>&1)"; RC=$?; assert_rc 0           # a member is mid-task (e.g. a subagent's Stop)
   "$SH" task done usopp >/dev/null
   OUT="$("$REPO/hooks/stop-guard.sh" <<<"$j" 2>&1)"; RC=$?; assert_rc 2; assert_has "don't stop yet"   # all done: guard blocks again
+  rm -f "$SD/.stop-blocks"; "$SH" task start luffy "run" --eta 5m --steps 1 >/dev/null
+  OUT="$("$REPO/hooks/stop-guard.sh" <<<"$j" 2>&1)"; RC=$?; assert_rc 2   # Luffy's own open task must not exempt Luffy
 }
 # mtime <file>: epoch mtime, GNU then BSD
 mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
