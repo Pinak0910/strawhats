@@ -24,15 +24,14 @@ AGENTS=(agents/*.md)
 test_ac1_agents_have_effort_medium_and_models_unchanged() {
   (( ${#AGENTS[@]} == 7 )) || fail "expected 7 agent files, found ${#AGENTS[@]}"
   local a; for a in "${AGENTS[@]}"; do grep -qx 'effort: medium' "$a" || fail "$a lacks the line 'effort: medium'"; done
-  git rev-parse --verify -q main >/dev/null || fail "no 'main' branch to diff agents against"
-  local base; base="$(git merge-base main HEAD)" || fail "no merge-base with main"
-  local f old new
+  # Expected model per member (state, not a diff, so it holds on any branch). Change only on purpose.
+  # nami/robin default to sonnet; Luffy passes opus for big or risky runs (go skill).
+  local -A want=( [brook]=sonnet [chopper]=sonnet [franky]=sonnet [nami]=sonnet [robin]=sonnet [usopp]=sonnet [zoro]=sonnet )
+  local f m got
   for f in "${AGENTS[@]}"; do
-    old="$(git show "$base:$f" 2>/dev/null | grep -m1 '^model:')"; new="$(grep -m1 '^model:' "$f")"
-    case "$f" in
-      agents/nami.md|agents/robin.md) [[ "$old" == "model: opus" && "$new" == "model: sonnet" ]] || fail "$f must change model opus->sonnet (was '$old', now '$new')" ;;
-      *) [[ "$old" == "$new" ]] || fail "$f model changed unexpectedly ('$old' -> '$new')" ;;
-    esac
+    m="$(basename "$f" .md)"; got="$(grep -m1 '^model:' "$f")"
+    [[ -n "${want[$m]:-}" ]] || fail "$f has no expected model in test_ac1"
+    [[ "$got" == "model: ${want[$m]}" ]] || fail "$f model is '$got', expected 'model: ${want[$m]}'"
   done
 }
 test_ac10_go_skill_and_playbooks() {
