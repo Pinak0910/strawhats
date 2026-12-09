@@ -52,6 +52,8 @@ It is safe to re-run.
 | Check a run | `strawhats status` |
 | Watch progress (no tokens) | `strawhats board` (or `strawhats board --watch`) |
 
+Always quote the headless requirement: `strawhats "<requirement>"`.
+
 Headless runs use `--permission-mode acceptEdits` with an allowlist of git, gh and common build and test
 tools. Add more tools with `STRAWHATS_EXTRA_TOOLS="Bash(docker:*)"`. The model defaults to opus; set
 `STRAWHATS_MODEL` to change it. Every member, headless Luffy included, runs at `effort: medium`; `STRAWHATS_EFFORT` overrides it for headless runs.
@@ -89,6 +91,7 @@ Run files live in `<project>/.strawhats/`. It is excluded from git through `.git
 
 - Never commits to main, master or the base branch. Developers commit only on their own branch.
 - Protected branches (`STRAWHATS_PROTECTED`, default main master dev develop qa test demo, plus the run's base): the CLI refuses any merge or push into them, and the `guard-git` PreToolUse hook denies raw `git push` to them and any `gh pr merge`. Crew-internal branch combining stays allowed.
+- `guard-git` is best effort: it blocks plain `git push` to protected branches and `gh pr merge` during an active run, and never affects other repos, but it can't parse every shell trick, so the rule still binds every member. Clear a stale run with `strawhats state aborted`.
 - `STRAWHATS_AUTO_MERGE` is reserved and does nothing yet. Nothing ever auto-merges.
 - The only outward action is the final push and draft PR, and only after every gate passes.
 - Robin and Zoro are read-only. Tests are never weakened to get a green run.
