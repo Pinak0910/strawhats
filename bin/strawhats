@@ -19,7 +19,9 @@
 #   strawhats state <running|waiting|escalated|done-local|aborted> ["note"]
 #   strawhats pr [--ready]               push the crew branch and open a (draft) PR from .strawhats/PR.md
 #   strawhats finish                     remove run worktrees (branches are kept)
-#   strawhats learn-start | learn-finish Brook's retro: propose journal updates as a PR to the crew repo
+#   strawhats lessons                    print the private lessons folder (creates nothing)
+#   strawhats lessons <member|proposals> print the starter journal (or proposals file), then the local one
+#   strawhats learn <member|proposals>   save one lesson or proposal locally, text on stdin (never pushed); prints the file
 #   strawhats active                     exit 0 if a run is active here (running/waiting, STATUS.md fresher than STRAWHATS_STALE_HOURS), 1 if not
 #   strawhats status | path | doctor
 #
@@ -28,10 +30,11 @@
 #      STRAWHATS_STALL_MIN (board: minutes without a tick before a member is flagged stalled, default 5)
 #      STRAWHATS_BOARD_INTERVAL (board --watch refresh seconds, default 5)
 #      STRAWHATS_STALE_HOURS (a running/waiting run whose STATUS.md is older than this is stale, not active; default 6)
+#      STRAWHATS_LESSONS_DIR (absolute path outside any git repo; default ~/.local/share/strawhats/lessons)
 set -euo pipefail
 
-# Crew home = the git clone (journals and lessons live there). The plugin's cached copy may also
-# put this script on PATH, so prefer the clone recorded by install.sh.
+# Crew home = the git clone (starter journals live there; new lessons never do, see lessons_dir). The
+# plugin's cached copy may also put this script on PATH, so prefer the clone recorded by install.sh.
 ROOT="${STRAWHATS_HOME:-}"
 [[ -n "$ROOT" ]] || ROOT="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/strawhats/home" 2>/dev/null || true)"
 [[ -n "$ROOT" && -f "$ROOT/CREW.md" ]] || ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
@@ -230,32 +233,6 @@ cmd_finish() {
   info "branches kept: $(git -C "$MAIN" branch --list "$BRANCH*" --format='%(refname:short)' | tr '\n' ' ')"
 }
 
-cmd_learn_start() {
-  ctx; git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1 || die "crew home $ROOT is not a git repo"
-  local wt="$SD/wt/lessons" b="lessons/$(date +%Y%m%d)-$SLUG"
-  [[ -d "$wt" ]] || git -C "$ROOT" worktree add -q -b "$b" "$wt" HEAD 2>/dev/null || git -C "$ROOT" worktree add -q "$wt" "$b"
-  echo "$wt"
-}
-
-cmd_learn_finish() {
-  ctx; local wt="$SD/wt/lessons"; [[ -d "$wt" ]] || die "no lessons worktree (run learn-start first)"
-  local b base; b="$(git -C "$wt" branch --show-current)"; base="$(git -C "$ROOT" rev-parse HEAD)"
-  # Brook may have committed already: count commits ahead as well as uncommitted changes
-  if [[ -n "$(git -C "$wt" status --porcelain)" ]]; then
-    git -C "$wt" add -A; git -C "$wt" -c commit.gpgsign=false commit -q -m "lessons: $SLUG"
-  fi
-  if (( $(git -C "$wt" rev-list --count "$base..HEAD") == 0 )); then
-    info "no lesson changes"; git -C "$ROOT" worktree remove "$wt"; git -C "$ROOT" branch -d -q "$b" 2>/dev/null || true; return
-  fi
-  local out="local branch $b in $ROOT"
-  if has_origin "$ROOT" && command -v gh >/dev/null && gh auth status >/dev/null 2>&1; then
-    git -C "$wt" push -q -u origin "$b" && \
-      out="$(cd "$wt" && gh pr create --draft --title "Lessons from $SLUG" --body "Journal updates and proposed soul/playbook changes from the '$SLUG' run. Review before merging: this changes how the crew behaves." 2>/dev/null)" || true
-  fi
-  git -C "$ROOT" worktree remove "$wt"
-  cmd_log brook "lessons proposed: $out"; echo "$out"
-}
-
 cmd_status() {
   in_git || { echo "not a git repository"; return; }
   local sd; sd="$(main_dir)/.strawhats"; [[ -f "$sd/STATE" ]] || { echo "no StrawHats run here"; return; }
@@ -294,6 +271,67 @@ print(x.get("installPath",""))' "$ip" 2>/dev/null || true)"
     else echo "warn plugin cache hooks differ from this clone (guards may be stale): re-run $ROOT/install.sh"; fi
   else echo "ok   plugin cache: not located"; fi
   echo "home $ROOT"; (( ok ))
+}
+
+# ---------- lessons: private to this machine; never committed, pushed or PR'd ----------
+# XDG_DATA_HOME is ignored on purpose: some terminals change it, which would split the lessons.
+lessons_dir() { echo "${STRAWHATS_LESSONS_DIR:-$HOME/.local/share/strawhats/lessons}"; }
+lessons_name() {   # <member|proposals> -> file name without .md
+  if [[ "$(slugify "${1:-}")" == proposals ]]; then echo PROPOSALS; else member "${1:-}"; fi
+}
+# in_repo <absolute path>: is the path, or its nearest existing ancestor, inside a git repository?
+in_repo() {
+  local d="$1"
+  while [[ ! -d "$d" ]]; do d="$(dirname "$d")"; done
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CEILING_DIRECTORIES git -C "$d" rev-parse --git-dir >/dev/null 2>&1
+}
+ends_mid_line() { [[ -s "$1" && -n "$(tail -c 1 "$1")" ]]; }
+
+cmd_lessons() {
+  (( $# <= 1 )) || die "usage: strawhats lessons [<member|proposals>]"
+  local dir; dir="$(lessons_dir)"
+  (( $# )) || { echo "$dir"; return 0; }
+  local name; name="$(lessons_name "$1")"
+  local starter="$ROOT/memory/$name.md" file="$dir/$name.md"
+  if [[ -f "$starter" ]]; then
+    cat "$starter"; if ends_mid_line "$starter"; then echo; fi
+  fi
+  # a relative folder would resolve inside whatever project we are in, which could plant "lessons"
+  [[ "$dir" == /* ]] || { info "warning: STRAWHATS_LESSONS_DIR is a relative path ($dir); local lessons skipped"; return 0; }
+  [[ -f "$file" ]] || return 0
+  ! in_repo "$dir" || info "warning: $dir is inside a git repository; move it and set STRAWHATS_LESSONS_DIR"
+  printf '\n# Local lessons (unreviewed): %s\n' "$file"
+  cat "$file"
+}
+
+cmd_learn() {
+  (( $# == 1 )) || die "usage: strawhats learn <member|proposals>  (the text goes on stdin)"
+  local name; name="$(lessons_name "$1")"
+  [[ ! -t 0 ]] || die "learn reads the text from stdin: strawhats learn $1 <<'STRAWHATS_LESSON'"
+  local text; text="$(cat)"; text="${text//$'\r'/}"
+  [[ "$text" =~ [^[:space:]] ]] || die "empty text: nothing saved"
+
+  # every check comes before the first write
+  local dir; dir="$(lessons_dir)"
+  local file="$dir/$name.md"
+  [[ "$dir" == /* ]] || die "STRAWHATS_LESSONS_DIR must be an absolute path, got '$dir'"
+  [[ "/$dir/" != */../* ]] || die "STRAWHATS_LESSONS_DIR must not contain '..': $dir"
+  ! in_repo "$dir" || die "refusing: $dir is inside a git repository, where lessons could be committed. Set STRAWHATS_LESSONS_DIR to a folder outside any repository"
+  [[ ! -L "$file" ]] || die "refusing: $file is a symlink"
+  [[ ! -e "$file" || -f "$file" ]] || die "refusing: $file is not a regular file"
+
+  umask 077
+  mkdir -p "$dir"; chmod 700 "$dir"
+  touch "$file"; chmod 600 "$file"
+  local gap=""; if ends_mid_line "$file"; then gap=$'\n'; fi     # hand-edited file without a final newline
+  if [[ "$name" == PROPOSALS ]]; then
+    printf '%s## %s\n%s\n- Status: proposed\n\n' "$gap" "$(date +%F)" "$text" >> "$file"
+  else
+    text="${text//$'\n'/ }"                                    # one lesson, one line
+    text="${text#"${text%%[![:space:]]*}"}"; text="${text%"${text##*[![:space:]]}"}"
+    printf '%s- %s: %s\n' "$gap" "$(date +%F)" "$text" >> "$file"
+  fi
+  echo "$file"
 }
 
 # ---------- tracking: task / say / board (plain bash, no model tokens) ----------
@@ -549,8 +587,8 @@ case "${1:-}" in
   state) shift; cmd_state "$@";;
   pr) shift; cmd_pr "$@";;
   finish) shift; cmd_finish;;
-  learn-start) cmd_learn_start;;
-  learn-finish) cmd_learn_finish;;
+  lessons) shift; cmd_lessons "$@";;
+  learn) shift; cmd_learn "$@";;
   status) cmd_status;;
   path) echo "$ROOT";;
   doctor) cmd_doctor;;
