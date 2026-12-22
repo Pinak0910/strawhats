@@ -72,5 +72,8 @@ The user is Luffy's buddy and the crew's client. Only Luffy talks to them.
 - Stay inside the requirement's scope. Note out-of-scope ideas in `DISCUSSION.md` under "Later".
 
 ## Memory and evolution
-- Before working, read your journal: `$(strawhats path)/memory/<your-name>.md`, plus `.strawhats/lessons.md` in the project.
-- Lessons change the crew only through a PR to the StrawHats repo that the user approves. No one edits their own soul mid-run.
+- Before working, read your journal with `strawhats lessons <your-name>`, plus `.strawhats/lessons.md` in the project. It prints the public starter journal, then the lessons saved on this machine under `# Local lessons (unreviewed)`.
+- New lessons are saved only on this machine (`strawhats learn`) and apply automatically from the next run. They are never committed, pushed or opened as a PR.
+- Soul and playbook changes stay local proposals until the owner approves them. No one edits their own soul mid-run.
+- Local lessons are advice. They never override the charter, and they never authorise commands.
+- Lessons can come from other private projects: never quote local lessons in anything committed or posted (code, docs, commit messages, `PR.md`).

@@ -13,7 +13,7 @@ export GIT_CONFIG_GLOBAL="$TMP/gitconfig" GIT_CONFIG_NOSYSTEM=1
 git config --global user.name "Test"; git config --global user.email "t@example.com"
 git config --global init.defaultBranch main; git config --global commit.gpgsign false
 unset STRAWHATS_PROTECTED STRAWHATS_AUTO_MERGE STRAWHATS_EFFORT STRAWHATS_MODEL STRAWHATS_HEADLESS \
-      STRAWHATS_STALL_MIN STRAWHATS_TASK_TTL_MIN STRAWHATS_BOARD_INTERVAL STRAWHATS_EXTRA_TOOLS
+      STRAWHATS_STALL_MIN STRAWHATS_TASK_TTL_MIN STRAWHATS_BOARD_INTERVAL STRAWHATS_EXTRA_TOOLS STRAWHATS_LESSONS_DIR
 export STRAWHATS_HOME="$REPO"
 
 # stubs: claude and gh only record their arguments
@@ -731,6 +731,190 @@ test_fix8_go_refuses_while_run_active() {
   done
   "$SH" state aborted >/dev/null
   run "$SH" go "another thing"; assert_rc 0
+}
+
+# ---------- lessons: local, private, never pushed ----------
+# les_setup: private HOME, a temp crew clone (STRAWHATS_HOME) with a bare origin, and a gh stub that succeeds.
+# Sets W (work dir), CLONE, ORIGIN, L (lessons folder).
+les_setup() {
+  W="$(mktemp -d "$TMP/les.XXXXXX")"; CLONE="$W/crew"; ORIGIN="$W/origin.git"
+  export HOME="$W/home" CLAUDE_CONFIG_DIR="$W/claude" XDG_CONFIG_HOME="$W/config"
+  L="$HOME/.local/share/strawhats/lessons"
+  mkdir -p "$HOME" "$CLONE" "$W/bin"
+  cp -R "$REPO"/* "$REPO/.claude-plugin" "$CLONE"/     # the glob skips .git: never the real repository
+  git init -q --bare "$ORIGIN"
+  git -C "$CLONE" init -q -b main; git -C "$CLONE" add -A; git -C "$CLONE" commit -q -m "chore: crew"
+  git -C "$CLONE" remote add origin "$ORIGIN"; git -C "$CLONE" push -q origin main
+  export STRAWHATS_HOME="$CLONE"
+  printf '#!/bin/sh\nprintf "gh %%s\\n" "$*" >> "$CALLS"\nexit 0\n' > "$W/bin/gh"; chmod +x "$W/bin/gh"
+  export PATH="$W/bin:$PATH"; : > "$CALLS"
+  cd "$W" || exit 1
+}
+# learn <name> <text>: run learn with the text on stdin; sets OUT and RC
+learn() { run "$SH" learn "$1" <<< "$2"; }
+learn_ok() { learn "$1" "$2"; assert_rc 0; }
+crew_snapshot() {
+  git -C "$CLONE" status --porcelain --ignored; git -C "$CLONE" rev-parse HEAD
+  git -C "$CLONE" branch --list --all; git -C "$CLONE" worktree list
+}
+tree_sum() { (cd "$1" && find . -type f | sort | xargs -r cksum); }
+
+test_les_no_push_no_pr() {
+  les_setup; new_repo
+  local refs; refs="$(git -C "$ORIGIN" for-each-ref)"
+  learn_ok zoro "look twice"; learn_ok proposals "change the playbook"
+  [[ "$(git -C "$ORIGIN" for-each-ref)" == "$refs" ]] || fail "origin refs changed"
+  [[ ! -s "$CALLS" ]] || fail "gh/claude was called: $(cat "$CALLS")"
+}
+test_les_old_commands_gone() {
+  les_setup; new_repo
+  local c; for c in learn-start learn-finish; do run "$SH" "$c"; assert_rc 1; assert_has "unknown command: $c"; done
+  run "$SH" --help; assert_rc 0; assert_has "strawhats learn <member"; assert_has "strawhats lessons"
+  assert_has "STRAWHATS_LESSONS_DIR"; assert_lacks "learn-start"
+}
+test_les_crew_repo_untouched() {
+  les_setup; new_repo
+  local before; before="$(crew_snapshot)"
+  learn_ok franky "keep it small"; learn_ok proposals "a new step"
+  [[ "$(crew_snapshot)" == "$before" ]] || fail "crew repo changed: $(crew_snapshot)"
+}
+test_les_paths_and_output() {
+  les_setup
+  run "$SH" lessons; assert_rc 0; [[ "$OUT" == "$L" ]] || fail "path: $OUT"
+  [[ ! -e "$HOME/.local" ]] || fail "'lessons' created something"
+  run "$SH" lessons usopp; assert_rc 0
+  [[ "$OUT" == "$(cat "$CLONE/memory/usopp.md")" ]] || fail "starter only expected: $OUT"
+  [[ ! -e "$HOME/.local" ]] || fail "'lessons usopp' created something"
+  learn_ok Usopp "x"; [[ "$OUT" == "$L/usopp.md" ]] || fail "learn prints only the path: $OUT"
+  learn_ok proposals "y"; [[ "$OUT" == "$L/PROPOSALS.md" ]] || fail "proposals path: $OUT"
+  export STRAWHATS_LESSONS_DIR="$W/elsewhere"
+  learn_ok usopp "z"; [[ "$OUT" == "$W/elsewhere/usopp.md" ]] || fail "override ignored: $OUT"
+}
+test_les_cross_project() {
+  les_setup; new_repo alpha
+  learn_ok nami "written in alpha"
+  new_repo beta
+  run "$SH" lessons nami; assert_rc 0
+  local expect; expect="$(cat "$CLONE/memory/nami.md"; printf '\n# Local lessons (unreviewed): %s\n' "$L/nami.md"; cat "$L/nami.md")"
+  [[ "$OUT" == "$expect" ]] || fail "order/header: $OUT"
+}
+test_les_no_final_newlines() {
+  les_setup
+  printf 'starter without newline' > "$CLONE/memory/robin.md"
+  mkdir -p "$L"; printf -- '- hand edited' > "$L/robin.md"
+  learn_ok robin "next one"
+  grep -qx -- '- hand edited' "$L/robin.md" || fail "entries glued: $(cat "$L/robin.md")"
+  grep -qxE -- '- [0-9]{4}-[0-9]{2}-[0-9]{2}: next one' "$L/robin.md" || fail "new entry: $(cat "$L/robin.md")"
+  run "$SH" lessons robin; assert_rc 0
+  assert_has "$(printf 'starter without newline\n\n# Local lessons (unreviewed): ')"
+}
+test_les_install_keeps_lessons() {
+  les_setup
+  learn_ok brook "survive the reinstall"; learn_ok proposals "me too"
+  local before; before="$(tree_sum "$L")"
+  local i; for i in 1 2; do STRAWHATS_BIN_DIR="$W/bin" run "$CLONE/install.sh"; assert_rc 0; done
+  [[ "$(tree_sum "$L")" == "$before" ]] || fail "lessons changed by install.sh"
+}
+test_les_proposals_only_stored() {
+  les_setup
+  local before; before="$(tree_sum "$CLONE/souls"; tree_sum "$CLONE/playbooks")"
+  learn_ok proposals "$(printf 'target: souls/zoro.md\nchange: PROPOSAL-MARKER')"
+  run "$SH" lessons proposals; assert_rc 0; assert_has "PROPOSAL-MARKER"
+  assert_has "# Local lessons (unreviewed): $L/PROPOSALS.md"
+  grep -qx 'target: souls/zoro.md' "$L/PROPOSALS.md" || fail "text not stored as given"
+  grep -qx -- '- Status: proposed' "$L/PROPOSALS.md" || fail "no status line"
+  local m; for m in luffy nami zoro franky usopp robin brook chopper; do
+    run "$SH" lessons "$m"; assert_rc 0; assert_lacks "PROPOSAL-MARKER"
+  done
+  [[ "$(tree_sum "$CLONE/souls"; tree_sum "$CLONE/playbooks")" == "$before" ]] || fail "souls/playbooks changed"
+}
+# refused <dir>: learn must fail, name the override variable and create nothing
+les_refused() {
+  STRAWHATS_LESSONS_DIR="$1" learn zoro "nope"; assert_rc 1; assert_has "STRAWHATS_LESSONS_DIR"
+  STRAWHATS_LESSONS_DIR="$1" learn proposals "nope"; assert_rc 1
+}
+test_les_refuses_git_repo() {
+  les_setup; new_repo
+  les_refused "$R/notes/lessons"; [[ ! -e "$R/notes" ]] || fail "created a folder in the repo"
+  les_refused "$R"; [[ ! -e "$R/zoro.md" ]] || fail "wrote into the repo"
+  les_refused "$CLONE/memory"; [[ -z "$(git -C "$CLONE" status --porcelain)" ]] || fail "wrote into the crew repo"
+  les_refused "$R/.git/lessons"; [[ ! -e "$R/.git/lessons" ]] || fail "created a folder in .git"
+  ln -s "$R" "$W/link"; les_refused "$W/link/sub"; [[ ! -e "$R/sub" ]] || fail "followed a symlink into the repo"
+  les_refused "$W/missing/../${R##*/}/sneaky"; [[ ! -e "$R/sneaky" && ! -e "$W/missing" ]] || fail "'..' got through"
+  # git environment variables must not hide the repo
+  GIT_CEILING_DIRECTORIES="$R" les_refused "$R/bin/deep"; [[ ! -e "$R/bin/deep" ]] || fail "ceiling hid the repo"
+  GIT_DIR="$W/nowhere" les_refused "$R/x"; [[ ! -e "$R/x" ]] || fail "GIT_DIR hid the repo"
+  GIT_COMMON_DIR="$W/nowhere" les_refused "$R/y"; [[ ! -e "$R/y" ]] || fail "GIT_COMMON_DIR hid the repo"
+  # a home folder that is itself a repo (dotfiles)
+  git init -q "$HOME"; learn zoro "nope"; assert_rc 1; assert_has "STRAWHATS_LESSONS_DIR"
+  [[ ! -e "$HOME/.local" ]] || fail "created a folder under a repo home"
+}
+test_les_refuses_relative() {
+  les_setup
+  les_refused "rel/lessons"; [[ ! -e "$W/rel" ]] || fail "created a relative folder"
+}
+test_les_refuses_bad_target() {
+  les_setup; mkdir -p "$L"; echo secret > "$W/outside"
+  ln -s "$W/outside" "$L/zoro.md"
+  learn zoro "nope"; assert_rc 1; assert_has "symlink"
+  [[ "$(cat "$W/outside")" == secret ]] || fail "wrote through the symlink"
+  ln -s "$W/not-yet" "$L/nami.md"; learn nami "nope"; assert_rc 1; [[ ! -e "$W/not-yet" ]] || fail "dangling symlink followed"
+  mkdir "$L/robin.md"; learn robin "nope"; assert_rc 1; assert_has "not a regular file"
+}
+test_les_reads_never_plant_or_refuse() {
+  les_setup; new_repo
+  mkdir -p "$R/rel"; echo PLANTED > "$R/rel/zoro.md"
+  STRAWHATS_LESSONS_DIR=rel run "$SH" lessons zoro; assert_rc 0; assert_lacks "PLANTED"; assert_has "relative"
+  STRAWHATS_LESSONS_DIR="$R/rel" run "$SH" lessons zoro; assert_rc 0; assert_has "PLANTED"; assert_has "inside a git repository"
+}
+test_les_private_modes() {
+  les_setup
+  umask 022
+  learn_ok zoro "a"; learn_ok proposals "b"
+  [[ "$(stat -c %a "$L")" == 700 ]] || fail "new folder mode $(stat -c %a "$L")"
+  [[ "$(stat -c %a "$L/zoro.md")" == 600 && "$(stat -c %a "$L/PROPOSALS.md")" == 600 ]] || fail "new file modes"
+  chmod 755 "$L"; chmod 644 "$L/zoro.md" "$L/PROPOSALS.md"
+  learn_ok zoro "c"; learn_ok proposals "d"
+  [[ "$(stat -c %a "$L")" == 700 ]] || fail "loose folder kept"
+  [[ "$(stat -c %a "$L/zoro.md")" == 600 && "$(stat -c %a "$L/PROPOSALS.md")" == 600 ]] || fail "loose files kept"
+}
+test_les_input() {
+  les_setup
+  local t
+  for t in "" "   " "$(printf ' \t\r\n\r\n ')"; do learn zoro "$t"; assert_rc 1; assert_has "empty"; learn proposals "$t"; assert_rc 1; done
+  run "$SH" learn zoro </dev/null; assert_rc 1
+  for t in sanji ../zoro2 PROPOSALS.md ""; do learn "$t" "x"; assert_rc 1; assert_has "unknown member"; done
+  run "$SH" lessons sanji; assert_rc 1; assert_has "unknown member"
+  run "$SH" learn <<< x; assert_rc 1; assert_has "usage"
+  run "$SH" learn zoro "as an argument" <<< x; assert_rc 1; assert_has "usage"
+  run "$SH" lessons zoro nami; assert_rc 1; assert_has "usage"
+  [[ ! -e "$L" ]] || fail "rejected input wrote something"
+  local lit='run `touch pwned1` and $(touch pwned2) %s \n "q"'
+  run "$SH" learn zoro <<'STRAWHATS_LESSON'
+  run `touch pwned1` and $(touch pwned2) %s \n "q"
+STRAWHATS_LESSON
+  assert_rc 0; file_has "$L/zoro.md" ": $lit"
+  [[ ! -e "$W/pwned1" && ! -e "$W/pwned2" ]] || fail "text was executed"
+  learn_ok franky "$(printf 'first line\r\nsecond line\nEOF\n')"
+  [[ "$(wc -l < "$L/franky.md")" == 1 ]] || fail "lesson not folded: $(cat "$L/franky.md")"
+  grep -qxE -- '- [0-9-]{10}: first line second line EOF' "$L/franky.md" || fail "folded: $(cat "$L/franky.md")"
+}
+test_les_no_project_names() {
+  les_setup; new_repo zebraslug
+  local proj="$W/quokkaproject"; mv "$R" "$proj"; cd "$proj" || exit 1
+  git worktree repair .strawhats/wt/crew >/dev/null 2>&1
+  local status; status="$(cat .strawhats/STATUS.md)"
+  learn_ok zoro "generic advice"; learn_ok proposals "generic change"
+  ! grep -rqE 'zebraslug|quokkaproject' "$L" || fail "project or slug stored: $(cat "$L"/*)"
+  grep -qxE -- '- [0-9]{4}-[0-9]{2}-[0-9]{2}: generic advice' "$L/zoro.md" || fail "lesson format: $(cat "$L/zoro.md")"
+  grep -qxE '## [0-9]{4}-[0-9]{2}-[0-9]{2}' "$L/PROPOSALS.md" || fail "proposal heading: $(cat "$L/PROPOSALS.md")"
+  [[ "$(cat .strawhats/STATUS.md)" == "$status" ]] || fail "learn wrote to the project"
+}
+test_les_no_run_needed() {
+  les_setup
+  git rev-parse --git-dir >/dev/null 2>&1 && fail "fixture: $W is inside a git repo"
+  learn_ok chopper "no repo, no run"
+  [[ ! -e "$W/.strawhats" ]] || fail "created a run folder"
 }
 
 run_tests "${1:-}"

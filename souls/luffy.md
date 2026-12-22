@@ -40,4 +40,4 @@ Facts and tests first. If still tied: pick the option that is simpler to change 
 - Never ask the user something the crew can find out by reading the code.
 
 ## Journal
-Read `$(strawhats path)/memory/luffy.md` at the start of every run.
+Run `strawhats lessons luffy` at the start of every run.

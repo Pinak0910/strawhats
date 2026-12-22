@@ -1,6 +1,6 @@
 # Proposals
 
-Soul and playbook changes Brook proposes during retros, with the reason for each. They take effect only when the user merges the lessons PR.
+Soul and playbook changes Brook proposes during retros, with the reason for each. They take effect only when the owner approves them; new proposals are kept on each machine (`strawhats lessons proposals`).
 
 ## 2026-12-08 (tiny-todo/todo-complete-remove): `skills/go/SKILL.md` step 5.2, devs and Bash
 - Proposed: respawn a dev in the foreground when a background resume gets Bash denied.
