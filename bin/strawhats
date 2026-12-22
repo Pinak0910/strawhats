@@ -283,7 +283,7 @@ lessons_name() {   # <member|proposals> -> file name without .md
 in_repo() {
   local d="$1"
   while [[ ! -d "$d" ]]; do d="$(dirname "$d")"; done
-  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_CEILING_DIRECTORIES git -C "$d" rev-parse --git-dir >/dev/null 2>&1
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CEILING_DIRECTORIES git -C "$d" rev-parse --git-dir >/dev/null 2>&1
 }
 ends_mid_line() { [[ -s "$1" && -n "$(tail -c 1 "$1")" ]]; }
 

@@ -844,6 +844,7 @@ test_les_refuses_git_repo() {
   # git environment variables must not hide the repo
   GIT_CEILING_DIRECTORIES="$R" les_refused "$R/bin/deep"; [[ ! -e "$R/bin/deep" ]] || fail "ceiling hid the repo"
   GIT_DIR="$W/nowhere" les_refused "$R/x"; [[ ! -e "$R/x" ]] || fail "GIT_DIR hid the repo"
+  GIT_COMMON_DIR="$W/nowhere" les_refused "$R/y"; [[ ! -e "$R/y" ]] || fail "GIT_COMMON_DIR hid the repo"
   # a home folder that is itself a repo (dotfiles)
   git init -q "$HOME"; learn zoro "nope"; assert_rc 1; assert_has "STRAWHATS_LESSONS_DIR"
   [[ ! -e "$HOME/.local" ]] || fail "created a folder under a repo home"
