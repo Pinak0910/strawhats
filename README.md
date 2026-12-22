@@ -35,7 +35,7 @@ git clone <your-strawhats-repo-url> ~/strawhats
 strawhats doctor
 ```
 
-After pulling crew updates, re-run `install.sh`; otherwise the plugin cache (hooks, agents, skills) stays old. `strawhats doctor` warns about this.
+After pulling crew updates, re-run `install.sh`; otherwise the plugin cache (hooks, agents, skills) stays old. `strawhats doctor` compares only the hooks, so it can say ok while agents and skills are stale. After updating to 0.5.0, start a new session and confirm `~/.claude/plugins/installed_plugins.json` shows 0.5.0.
 
 `install.sh` does four things:
 - records the clone as the crew home
