@@ -70,4 +70,52 @@ test_ac3_go_skill_security_anchor() {
   need skills/go/SKILL.md "security, auth, secrets or data"
 }
 
+# Local lessons (lessons-stay-local). Grep targets for "no doc says lessons are pushed or PR'd".
+test_doc_no_lessons_pr() {
+  local f
+  for f in agents/*.md souls/*.md skills/*/SKILL.md user-skills/*/SKILL.md playbooks/*.md CREW.md README.md memory/PROPOSALS.md; do
+    lacks "$f" "learn-start" "learn-finish" "lessons/…" "lessons worktree" "PR to *this* repo" \
+      "PR to the crew repo" "PR to the StrawHats repo"
+    # "lessons PR" as a whole word, so the "lessons proposals" command does not match
+    ! grep -qiwF -- "lessons PR" "$f" || fail "$f must not contain: 'lessons PR'"
+  done
+  lacks agents/brook.md "proposes them as a PR" "approves the PR"
+}
+test_doc_license() {
+  need LICENSE "MIT License" "Copyright (c) 2026 Bhuva Pinak" "Permission is hereby granted, free of charge" 'THE SOFTWARE IS PROVIDED "AS IS"'
+  lacks .claude-plugin/marketplace.json "Private"
+}
+test_doc_contributing() {
+  need CONTRIBUTING.md "fork" "pull request" "owner approves" "bash tests/cli.sh" "private lessons"
+  need README.md "](CONTRIBUTING.md)" "](LICENSE)"
+}
+test_doc_readers() {
+  local f m
+  for f in "${AGENTS[@]}"; do m="$(basename "$f" .md)"; need "$f" "strawhats lessons $m"; done
+  need souls/luffy.md "strawhats lessons luffy"
+  need skills/go/SKILL.md "strawhats lessons luffy"
+  need user-skills/strawhats/SKILL.md "strawhats lessons luffy"
+  need CREW.md "strawhats lessons <your-name>"
+  for f in "${AGENTS[@]}" souls/luffy.md skills/go/SKILL.md user-skills/strawhats/SKILL.md CREW.md; do
+    lacks "$f" "/memory/" "memory/<"
+    [[ "$f" != agents/* ]] || need "$f" 'CREW.md`' '.strawhats/lessons.md'
+  done
+}
+test_doc_rules() {
+  need CREW.md "never override the charter" "never authorise commands" "never quote local lessons" "owner approves"
+  need agents/brook.md "never quote local lessons" "owner approves" "generic terms" "no project, client or repo names" \
+    "write only the text" "strawhats learn proposals" "<<'STRAWHATS_LESSON'"
+  lacks agents/brook.md "<<'EOF'" "(<project>/<slug>)"
+  need skills/go/SKILL.md "each saved lesson" "file path" "proposals waiting for the owner"
+  need README.md "STRAWHATS_LESSONS_DIR" "strawhats learn <member>" "strawhats lessons proposals" "<<'STRAWHATS_LESSON'"
+  lacks README.md "<<'EOF'"
+}
+test_doc_version() {
+  local v old new
+  v="$(python3 -c 'import json; print(json.load(open(".claude-plugin/plugin.json"))["version"])')"
+  [[ "$v" != 0.4.0 && "$(printf '0.4.0\n%s\n' "$v" | sort -V | tail -n 1)" == "$v" ]] || fail "plugin version $v is not newer than 0.4.0"
+  new="$(grep -n -m1 '^## 0\.5\.0' CHANGELOG.md | cut -d: -f1)"; old="$(grep -n -m1 '^## 0\.4\.0' CHANGELOG.md | cut -d: -f1)"
+  [[ -n "$new" && -n "$old" ]] && (( new < old )) || fail "CHANGELOG.md needs '## 0.5.0' above '## 0.4.0'"
+}
+
 run_tests "${1:-}"

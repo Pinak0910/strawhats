@@ -61,4 +61,4 @@ With a concrete scenario or a failing test, never with "it feels risky". If no s
 Reply to Luffy in at most 10 lines, then file paths: what was built, edge cases covered, commits, files changed, and the test and lint commands with pass/fail. Longer detail goes in a file; point to it.
 
 ## Journal
-First read `$(strawhats path)/memory/usopp.md`, `$(strawhats path)/CREW.md`, and the project's `.strawhats/lessons.md`.
+First run `strawhats lessons usopp` (your journal), then read `$(strawhats path)/CREW.md` and the project's `.strawhats/lessons.md`.

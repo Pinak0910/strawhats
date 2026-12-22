@@ -86,7 +86,7 @@ Env: `STRAWHATS_STALL_MIN` (minutes without a tick before 💤, default 5), `STR
 4. **Robin** is the gate: she runs the tests and lint herself and returns an evidence table. Only after Robin APPROVE does **Zoro** make the final cut.
 5. **Brook** updates the docs and writes `PR.md` with the real evidence and verdicts. His docs commits land after the gate, which `PR.md` states under Risks.
 6. **Luffy** opens a draft PR: only after Robin APPROVE, no BLOCKING from Zoro, and `PR.md` exists. Developers never open PRs.
-7. **Brook** runs the retro, including estimated vs actual time and tokens per member. Lessons go into each member's journal in `memory/`, proposed as a PR to *this* repo.
+7. **Brook** runs the retro, including estimated vs actual time and tokens per member. Lessons are saved on your machine only, never committed or pushed, and every member reads them on the next run.
 
 **Bugfix flow:** the same, but Chopper and one dev (Luffy picks, and logs why) huddle. Chopper reproduces with a failing test, the dev fixes, and they review each other. Chopper is not in the feature flow.
 
@@ -106,7 +106,23 @@ Run files live in `<project>/.strawhats/`. It is excluded from git through `.git
 
 ## Evolving the crew
 
-After each run, Brook appends lessons to `memory/<member>.md` on a `lessons/…` branch of this repo, and opens a PR if gh is logged in. When a lesson repeats for the third time, Brook proposes a soul or playbook change in `memory/PROPOSALS.md`. Review and merge those PRs, then pull and re-run `install.sh`. The crew changes only with your approval.
+New lessons stay private, on your machine. The folder is `~/.local/share/strawhats/lessons` (set `STRAWHATS_LESSONS_DIR` to move it; it must be an absolute path outside any git repo). It holds `<member>.md` and `PROPOSALS.md`. Nothing in it is committed, pushed or opened as a PR, and `install.sh` never touches it.
+
+| Command | What it does |
+|---|---|
+| `strawhats lessons` | Prints the folder path |
+| `strawhats lessons <member>` | Prints the starter journal in `memory/`, then your local lessons for that member |
+| `strawhats lessons proposals` | The same for proposed soul and playbook changes |
+| `strawhats learn <member>` | Saves one lesson from stdin (the date is added for you) |
+| `strawhats learn proposals` | Saves one proposal from stdin |
+
+```bash
+strawhats learn zoro <<'STRAWHATS_LESSON'
+what to do differently
+STRAWHATS_LESSON
+```
+
+Journal lessons apply automatically from the next run, in any project. Delete a line from the file to drop a lesson. When a lesson repeats for the third time, Brook saves a proposal. No command applies proposals: read them with `strawhats lessons proposals`, then edit the soul or playbook yourself, or ask for a run on it. Lessons never override [`CREW.md`](CREW.md).
 
 The plugin is read straight from your clone, so edits to souls, playbooks or the skill take effect in the next session. Use `/reload-plugins` in a session that's already open. Bump `version` in `.claude-plugin/plugin.json` when you release changes to other machines.
 
@@ -119,12 +135,16 @@ skills/go/        /strawhats:go — Luffy's run loop
 user-skills/      /strawhats — Luffy's kickoff chat (personal skill, linked by install.sh)
 souls/luffy.md    Luffy's soul (the main session)
 agents/           the other 7 souls (subagents)
-memory/           journals + proposals (the crew's memory)
+memory/           starter journals (public; new lessons stay on your machine)
 playbooks/        per-task-type adjustments
 hooks/            Stop guard, guard-git (protected-branch push guard)
 bin/strawhats     CLI used by the crew and by you
 install.sh        one-command setup
 ```
+
+## Contributing and license
+
+Fork the repo to make your own version. Changes land here only through a pull request that the owner approves; see [CONTRIBUTING.md](CONTRIBUTING.md). MIT [LICENSE](LICENSE).
 
 ## Roadmap
 

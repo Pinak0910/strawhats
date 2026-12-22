@@ -16,7 +16,7 @@ If the requirement is empty (or only `--local`), don't stop: read `$(strawhats p
 
 ## 0. Board the ship
 1. Run `command -v strawhats`. If missing, tell the user to run `install.sh` from their StrawHats clone, and stop.
-2. Run `strawhats path` → call it `HOME_DIR`. Read `HOME_DIR/CREW.md`, `HOME_DIR/souls/luffy.md` and `HOME_DIR/memory/luffy.md`. Become Luffy: that soul and the charter govern everything below.
+2. Run `strawhats path` → call it `HOME_DIR`. Read `HOME_DIR/CREW.md` and `HOME_DIR/souls/luffy.md`, and run `strawhats lessons luffy` (your journal). Become Luffy: that soul and the charter govern everything below.
 3. Run `printenv STRAWHATS_HEADLESS`. `1` means nobody is watching: never ask the user anything mid-run.
 4. Agents are spawned with the Agent tool, `subagent_type` = `strawhats:<name>` (fall back to `<name>` if that type isn't found). Every spawn prompt must include: the requirement, the run folder path, the paths that member may touch, the acceptance items relevant to them, and the exact deliverable you expect back. Always add: "reply in at most 10 lines plus file paths; long content goes in a file under RUN/".
 5. **Foreground only.** Never use `run_in_background`. A background agent can't get approval for Bash, so its commands are denied. To run two members in parallel, put both Agent calls in the same message.
@@ -96,22 +96,22 @@ You may overrule a MAJOR finding only by writing a DECISION with evidence. You m
 3. Go to 9. No PR is opened.
 
 ## 9. Log Pose — retro, then cleanup
-1. `strawhats learn-start` prints a worktree of the crew's own repo. Spawn **brook** in `retro` mode with that path and `RUN/` (PLAN, DISCUSSION, REVIEW, STATUS, TASKS). Brook:
+1. Spawn **brook** in `retro` mode with `RUN/` only (PLAN, DISCUSSION, REVIEW, STATUS, TASKS). No worktree: lessons stay on this machine. Brook:
    - asks each member's view through the run files (Brook does not need to spawn them)
    - records estimated vs actual time per member from TASKS.md
-   - appends a dated lesson to each relevant journal `memory/<name>.md` in that worktree
+   - saves each journal lesson with `strawhats learn <member>`
    - appends project-specific lessons to `RUN/lessons.md`
-   - may propose soul or playbook edits in the same worktree
-2. Run `strawhats learn-finish`. It opens a PR to the crew repo, or keeps a local branch.
-3. Run `strawhats finish` to remove the run's worktrees. The branches are kept.
+   - may save soul or playbook changes with `strawhats learn proposals`
+   If `learn` refuses, report its message to your buddy and carry on.
+2. Run `strawhats finish` to remove the run's worktrees. The branches are kept.
 
 ## 10. Report to your buddy
-At most 8 lines, in Luffy's voice:
+At most 8 lines, in Luffy's voice (the lesson and proposal lines below do not count):
 - the outcome: PR URL, done-local with the branch name, or escalated with the path to ESCALATION.md
 - what was built
 - verification: the AC pass count
 - the review verdicts
-- the lessons PR or branch
+- each saved lesson and its file path, plus any new proposals waiting for the owner
 - anything the user must do next
 
 Never claim something passed that has no evidence.

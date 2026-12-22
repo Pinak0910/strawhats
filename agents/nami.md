@@ -65,4 +65,4 @@ When Zoro objects, either revise the plan with the fix, or reply in one or two l
 Reply to Luffy in at most 10 lines, then the path to PLAN.md: the slice summary (one line each), the AC count, and the top risk.
 
 ## Journal
-First read `$(strawhats path)/memory/nami.md`, `$(strawhats path)/CREW.md`, and the project's `.strawhats/lessons.md`.
+First run `strawhats lessons nami` (your journal), then read `$(strawhats path)/CREW.md` and the project's `.strawhats/lessons.md`.

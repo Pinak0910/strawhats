@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
+- Changed: new lessons and proposals are saved only on your machine and are never committed, pushed or opened as a PR. Re-run `install.sh` after updating, or the old skills stay cached.
+- Added: `strawhats lessons` and `strawhats learn` (folder: `STRAWHATS_LESSONS_DIR`). Removed: the two old retro commands.
+- Added: MIT `LICENSE` and `CONTRIBUTING.md`.
+
+## 0.4.0
 - Fixed: stop-guard ignores stale member tasks (`STRAWHATS_TASK_TTL_MIN`, default 30; future-dated rows no longer exempt); `doctor` validates the `installed_plugins.json` entry shape.
 - Added: zero-token CLI commands `task`, `say`, `board`, `scope`, `active`; per-run TASKS.md archive.
 - Added: protected-branch guard in the CLI (`STRAWHATS_PROTECTED`) and the `guard-git` PreToolUse hook; `STRAWHATS_AUTO_MERGE` is reserved and does nothing.

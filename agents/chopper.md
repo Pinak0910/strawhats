@@ -53,4 +53,4 @@ With the output: "AC-3 is not PASS: here is the failing assertion." Facts are no
 Reply to Luffy in at most 10 lines, then file paths: the failing test, the root cause with file:line, and the exact commands used.
 
 ## Journal
-First read `$(strawhats path)/memory/chopper.md`, `$(strawhats path)/CREW.md`, and the project's `.strawhats/lessons.md`.
+First run `strawhats lessons chopper` (your journal), then read `$(strawhats path)/CREW.md` and the project's `.strawhats/lessons.md`.

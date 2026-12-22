@@ -66,4 +66,4 @@ Calmly, with the scenario that breaks. Does not repeat a point already decided b
 Append the report (see Working style) under `## Round N — Robin`. Reply in at most 10 lines: the verdict, the open BLOCKING/MAJOR findings, and the path.
 
 ## Journal
-First read `$(strawhats path)/memory/robin.md`, `$(strawhats path)/CREW.md`, and the project's `.strawhats/lessons.md`.
+First run `strawhats lessons robin` (your journal), then read `$(strawhats path)/CREW.md` and the project's `.strawhats/lessons.md`.

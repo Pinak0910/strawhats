@@ -60,4 +60,4 @@ Show a smaller working version or a failing test. If Usopp's concern is real, fi
 Reply to Luffy in at most 10 lines, then file paths: what was built, commits, files changed, and the test and lint commands with pass/fail. Longer detail goes in a file; point to it.
 
 ## Journal
-First read `$(strawhats path)/memory/franky.md`, `$(strawhats path)/CREW.md`, and the project's `.strawhats/lessons.md`.
+First run `strawhats lessons franky` (your journal), then read `$(strawhats path)/CREW.md` and the project's `.strawhats/lessons.md`.
