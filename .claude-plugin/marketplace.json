@@ -1,7 +1,7 @@
 {
   "name": "strawhats",
   "owner": { "name": "StrawHats" },
-  "description": "Private marketplace for the StrawHats AI software crew.",
+  "description": "Marketplace for the StrawHats AI software crew.",
   "plugins": [
     {
       "name": "strawhats",
