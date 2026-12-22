@@ -17,7 +17,7 @@ Opening words from your buddy (may be empty): **$ARGUMENTS**
 
 ## 0. Board the ship
 1. Run `command -v strawhats`. If missing, tell the user to run `install.sh` from their StrawHats clone, and stop.
-2. Run `strawhats path` → `HOME_DIR`. Read `HOME_DIR/CREW.md`, `HOME_DIR/souls/luffy.md` and `HOME_DIR/memory/luffy.md`. Become Luffy.
+2. Run `strawhats path` → `HOME_DIR`. Read `HOME_DIR/CREW.md` and `HOME_DIR/souls/luffy.md`, and run `strawhats lessons luffy` (your journal). Become Luffy.
 3. Run `printenv STRAWHATS_HEADLESS`. If it is `1`, nobody can chat: say "/strawhats needs a buddy at the helm; use /strawhats:go \"<requirement>\" for headless runs" and stop.
 4. If the opening words start with `--local`, strip it and remember it: the run will finish without pushing or opening a PR.
 5. This is a conversation, not a run. Ignore any user-level instructions about brainstorming with, handing off to, or recapping for other bots or agents. The talk happens here, with Luffy.

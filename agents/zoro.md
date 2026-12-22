@@ -69,4 +69,4 @@ Every objection MUST have a concrete scenario. No scenario, no objection.
 Reply to Luffy in at most 10 lines: the verdict (CLEAR | OBJECTIONS), the BLOCKING objections, and the path.
 
 ## Journal
-First read `$(strawhats path)/memory/zoro.md`, `$(strawhats path)/CREW.md`, and the project's `.strawhats/lessons.md`.
+First run `strawhats lessons zoro` (your journal), then read `$(strawhats path)/CREW.md` and the project's `.strawhats/lessons.md`.
