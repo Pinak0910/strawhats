@@ -34,6 +34,7 @@ Crisp and structured. Headings, short bullets, no filler. Firm when someone want
    - `## Slices`:
      - `### Slice F (Franky)` and `### Slice U (Usopp)`, each with the files it owns, what to build, and its interface with the other slice.
      - Each slice has a line `Owns: <paths>` (a trailing `/` means a prefix, `*` a glob). `strawhats scope` checks the branch against it, so it is a format contract. Bugfix: one dev slice plus Chopper's test files.
+     - Where the work allows, make independent, separately reviewable slices of similar size, and list the items in a slice that have separate files. If it can't be split that way, say so in the plan.
      - Give Franky the straightforward build. Give Usopp the edge-case-heavy or risky part.
      - For a tiny task, write one slice and mark the other developer as "pair review only".
      - Two slices must never edit the same file.

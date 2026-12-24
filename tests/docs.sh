@@ -19,14 +19,20 @@ lacks() {
   for p in "$@"; do ! grep -qiF -- "$p" "$f" || found+=" '$p'"; done
   [[ -z "$found" ]] || fail "$f must not contain:$found"
 }
+# section <file> <heading-regex>: write that "## " section to a temp file and print its path (empty if missing)
+section() {
+  local out="$TMP/${1##*/}-section-${2//[^A-Za-z0-9]/}"
+  awk -v s="$2" 'f && /^## / { exit } $0 ~ s { f = 1 } f' "$1" >"$out"
+  echo "$out"
+}
 AGENTS=(agents/*.md)
 
-test_ac1_agents_have_effort_medium_and_models_unchanged() {
+test_ac1_agents_have_effort_medium_and_expected_models() {
   (( ${#AGENTS[@]} == 7 )) || fail "expected 7 agent files, found ${#AGENTS[@]}"
   local a; for a in "${AGENTS[@]}"; do grep -qx 'effort: medium' "$a" || fail "$a lacks the line 'effort: medium'"; done
   # Expected model per member (state, not a diff, so it holds on any branch). Change only on purpose.
-  # nami/robin default to sonnet; Luffy passes opus for big or risky runs (go skill).
-  local -A want=( [brook]=sonnet [chopper]=sonnet [franky]=sonnet [nami]=sonnet [robin]=sonnet [usopp]=sonnet [zoro]=sonnet )
+  # robin defaults to opus, the rest to sonnet; Luffy passes opus per spawn where the go skill says so.
+  local -A want=( [brook]=sonnet [chopper]=sonnet [franky]=sonnet [nami]=sonnet [robin]=opus [usopp]=sonnet [zoro]=sonnet )
   local f m got
   for f in "${AGENTS[@]}"; do
     m="$(basename "$f" .md)"; got="$(grep -m1 '^model:' "$f")"
@@ -110,12 +116,50 @@ test_doc_rules() {
   need README.md "STRAWHATS_LESSONS_DIR" "strawhats learn <member>" "strawhats lessons proposals" "<<'STRAWHATS_LESSON'"
   lacks README.md "<<'EOF'"
 }
+test_models_rules() {
+  local f=skills/go/SKILL.md s line
+  s="$(section "$f" '^## Models')"
+  need "$s" "## Models (feature and bugfix flows)" "never below sonnet" "huddle, build and fix on sonnet" \
+    'pair reviewers get model: "opus"' "Robin is always opus" "Zoro and Brook stay on sonnet" "set by /model" \
+    "never set STRAWHATS_MODEL below sonnet"
+  lacks "$f" "Nami and Robin default to sonnet" "same model rule as Nami"
+  line="$(grep -m1 '^5\. \*\*Pair review' "$f")"
+  [[ "$line" == *'model: "opus"'* ]] || fail "$f: the step 4.5 pair review line lacks model: \"opus\""
+  s="$(section "$f" '^## 5[.] Gate')"
+  need "$s" "Models"
+  lacks "$s" "model rule"
+}
+test_split_rule() {
+  local f=skills/go/SKILL.md s
+  s="$(section "$f" '^## 4[.]')"
+  need "$s" "no two agents edit the same file" "only flows with two devs building" "before the wave is spawned" \
+    "never from a dev already building" "move its exact paths between the Owns: lines"
+  s="$(section "$f" '^## 7[.]')"
+  need "$s" "split"
+}
+test_early_check() {
+  local f=skills/go/SKILL.md s
+  s="$(section "$f" '^## 4[.]')"
+  need "$s" "Early check" "not a gate round" "full gate still runs on the combined code" "round caps are unchanged"
+  s="$(section "$f" '^## 5[.] Gate')"
+  grep -qi 'early.check' "$s" || fail "$f step 5 does not pick up early-check findings"
+  need README.md "never below sonnet" "never set STRAWHATS_MODEL below sonnet" "early check"
+}
+test_souls_parallel() {
+  need agents/nami.md "independent, separately reviewable slices"
+  need agents/robin.md "early check" "## Early check (<member>) — Robin" "no verdict" "gate rounds only" \
+    "leave git status as you found it"
+  # every line that asks for a "## Round N" header must say it is for gate rounds
+  ! grep -F '## Round N' agents/robin.md | grep -qvi 'gate round' || fail "agents/robin.md: a '## Round N' line is not scoped to gate rounds"
+  need souls/luffy.md "idle dev" "opus"
+  need playbooks/feature.md "independent"
+}
 test_doc_version() {
   local v old new
   v="$(python3 -c 'import json; print(json.load(open(".claude-plugin/plugin.json"))["version"])')"
-  [[ "$v" != 0.4.0 && "$(printf '0.4.0\n%s\n' "$v" | sort -V | tail -n 1)" == "$v" ]] || fail "plugin version $v is not newer than 0.4.0"
-  new="$(grep -n -m1 '^## 0\.5\.0' CHANGELOG.md | cut -d: -f1)"; old="$(grep -n -m1 '^## 0\.4\.0' CHANGELOG.md | cut -d: -f1)"
-  [[ -n "$new" && -n "$old" ]] && (( new < old )) || fail "CHANGELOG.md needs '## 0.5.0' above '## 0.4.0'"
+  [[ "$(printf '0.6.0\n%s\n' "$v" | sort -V | head -n 1)" == 0.6.0 ]] || fail "plugin version $v is older than 0.6.0"
+  new="$(grep -n -m1 '^## 0\.6\.0' CHANGELOG.md | cut -d: -f1)"; old="$(grep -n -m1 '^## 0\.5\.0' CHANGELOG.md | cut -d: -f1)"
+  [[ -n "$new" && -n "$old" ]] && (( new < old )) || fail "CHANGELOG.md needs '## 0.6.0' above '## 0.5.0'"
 }
 
 run_tests "${1:-}"
