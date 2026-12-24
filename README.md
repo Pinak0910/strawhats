@@ -87,7 +87,7 @@ Env: `STRAWHATS_STALL_MIN` (minutes without a tick before 💤, default 5), `STR
 2. **Nami** writes the plan, with an `Owns:` line per slice. **Zoro** attacks it.
 3. **Franky** and **Usopp** huddle, each builds a slice in their own worktree, they review each other's code, fix, and each combines their own slice with `strawhats merge <self>`. Luffy runs `strawhats scope` after each hand-off.
    - Pair reviewers run on opus, because the code they review was built on sonnet.
-   - When one dev would be idle and the other has independent items in separate files, Luffy gives one to the idle dev before spawning the wave. No two agents edit the same file. This never applies to bugfixes.
+   - When one dev would be idle and the other has independent substantial items in separate files, Luffy gives one to the idle dev before spawning the wave. No two agents edit the same file. This never applies to bugfixes.
    - If one dev finishes a sizeable slice while the other is still building, Robin may run an early check on it. It is not a gate round: the full gate still runs on the combined code, and round caps are unchanged.
 4. **Robin** is the gate: she runs the tests and lint herself and returns an evidence table. Only after Robin APPROVE does **Zoro** make the final cut.
 5. **Brook** updates the docs and writes `PR.md` with the real evidence and verdicts. His docs commits land after the gate, which `PR.md` states under Risks.
