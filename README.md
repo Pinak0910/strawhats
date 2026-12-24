@@ -61,7 +61,7 @@ Always quote the headless requirement: `strawhats "<requirement>"`.
 Headless runs use `--permission-mode acceptEdits` with an allowlist of git, gh and common build and test
 tools. Add more tools with `STRAWHATS_EXTRA_TOOLS="Bash(docker:*)"`. The model defaults to opus; set
 `STRAWHATS_MODEL` to change it. Every member, headless Luffy included, runs at `effort: medium`; `STRAWHATS_EFFORT` overrides it for headless runs.
-That model setting is for headless Luffy only; never set STRAWHATS_MODEL below sonnet.
+The `STRAWHATS_MODEL` setting is for headless Luffy only; never set STRAWHATS_MODEL below sonnet.
 
 Crew models are never below sonnet. Talk to Luffy on opus (set it with `/model`; the crew cannot switch it). Nami runs on sonnet, or opus for big or risky runs, and Luffy logs why. Franky, Usopp and Chopper huddle, build and fix on sonnet. Robin is always opus. Zoro and Brook stay on sonnet.
 
