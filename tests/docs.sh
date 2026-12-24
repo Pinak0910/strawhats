@@ -133,7 +133,7 @@ test_split_rule() {
   local f=skills/go/SKILL.md s
   s="$(section "$f" '^## 4[.]')"
   need "$s" "no two agents edit the same file" "only flows with two devs building" "before the wave is spawned" \
-    "never from a dev already building" "move its exact paths between the Owns: lines"
+    "never from a dev already building" "move its exact paths between the Owns: lines" "never bugfix"
   s="$(section "$f" '^## 7[.]')"
   need "$s" "split"
 }
@@ -141,9 +141,16 @@ test_early_check() {
   local f=skills/go/SKILL.md s
   s="$(section "$f" '^## 4[.]')"
   need "$s" "Early check" "not a gate round" "full gate still runs on the combined code" "round caps are unchanged"
+  grep -i 'early check' "$s" | grep -qiF 'build wave' || fail "$f: the step 4 early-check text does not say 'build wave'"
   s="$(section "$f" '^## 5[.] Gate')"
   grep -qi 'early.check' "$s" || fail "$f step 5 does not pick up early-check findings"
   need README.md "never below sonnet" "never set STRAWHATS_MODEL below sonnet" "early check"
+}
+test_rework_merge() {
+  local f=skills/go/SKILL.md s
+  s="$(section "$f" '^## 7[.]')"
+  need "$s" "rework loop"
+  lacks "$s" "no separate combine spawn"
 }
 test_souls_parallel() {
   need agents/nami.md "independent, separately reviewable slices"
