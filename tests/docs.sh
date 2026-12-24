@@ -133,7 +133,8 @@ test_split_rule() {
   local f=skills/go/SKILL.md s
   s="$(section "$f" '^## 4[.]')"
   need "$s" "no two agents edit the same file" "only flows with two devs building" "before the wave is spawned" \
-    "never from a dev already building" "move its exact paths between the Owns: lines" "never bugfix"
+    "never from a dev already building" "move its exact paths between the Owns: lines" "never bugfix" \
+    "a tiny item is not worth a split"
   s="$(section "$f" '^## 7[.]')"
   need "$s" "split"
 }
@@ -144,12 +145,14 @@ test_early_check() {
   grep -i 'early check' "$s" | grep -qiF 'build wave' || fail "$f: the step 4 early-check text does not say 'build wave'"
   s="$(section "$f" '^## 5[.] Gate')"
   grep -qi 'early.check' "$s" || fail "$f step 5 does not pick up early-check findings"
+  grep -F 'Give Robin only' "$s" | grep -qiF 'early-check findings' || fail "$f: the 'Give Robin only' line lacks 'early-check findings'"
+  need agents/robin.md "early-check findings"
   need README.md "never below sonnet" "never set STRAWHATS_MODEL below sonnet" "early check"
 }
 test_rework_merge() {
   local f=skills/go/SKILL.md s
   s="$(section "$f" '^## 7[.]')"
-  need "$s" "rework loop"
+  need "$s" "rework loop" "spawn each in turn only to merge" "every owner's merge has landed"
   lacks "$s" "no separate combine spawn"
 }
 test_souls_parallel() {
