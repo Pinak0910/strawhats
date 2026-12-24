@@ -36,7 +36,7 @@ Every relay to the user mid-run is at most 2 lines.
 
 ## 2. Set Sail — Nami charts the course
 Spawn **nami** (pick her model per Models) with the requirement, the playbook path, the crew worktree (read it; Nami does not edit code), and `RUN/PLAN.md` as the output path.
-Expect `PLAN.md` to contain: the approach, `Slice F (Franky)` and `Slice U (Usopp)`, each with an `Owns:` line (one slice is fine for small tasks; the other developer then only pair-reviews), acceptance items `AC-1…AC-n` each with how to verify it, the test and lint commands, risks, and out-of-scope.
+Expect `PLAN.md` to contain: the approach, `Slice F (Franky)` and `Slice U (Usopp)`, each with an `Owns:` line (one slice is fine for small tasks; the other developer then only pair-reviews, unless the split rule applies), acceptance items `AC-1…AC-n` each with how to verify it, the test and lint commands, risks, and out-of-scope.
 
 ## 3. Set Sail — Zoro attacks the plan
 Spawn **zoro** in `plan` mode with `RUN/PLAN.md` and the crew worktree. Zoro logs his objections himself with `strawhats say`.
@@ -64,13 +64,13 @@ Discussion never runs long. Luffy ends it with a DECISION line when a cap is hit
 - every hand-off to Luffy: at most 10 lines plus file paths
 
 ## 4. Build — the pair
-1. `strawhats worktree <member>` for each member who builds (feature: franky and usopp; bugfix: chopper and the picked dev).
+1. Decide the build wave's split first (Split rule, step 4.3), so an idle dev huddles with a slice. Then `strawhats worktree <member>` for each member who builds (feature: franky and usopp; bugfix: chopper and the picked dev).
 2. **Huddle.** Spawn the pair in parallel (two Agent calls in one message). Each reads PLAN.md and returns a proposal of at most 10 lines for their part and the interface between them. Each member logs their own proposal with `strawhats say`; you do not relay it.
    - If the proposals agree on the interface, skip the critique swap and record that.
    - Otherwise SendMessage each the other's proposal for one critique and a final position. Where they still differ, decide with a DECISION line.
 3. **Build.** Spawn each fresh (in parallel when both have work) with their worktree, slice, the huddle outcome and the DECISION lines. Each builds, runs the tests and commits on their own branch. In a bugfix, Chopper first commits the failing test, runs `strawhats scope chopper`, and only then `strawhats merge chopper`; then you run `strawhats worktree <dev>` to sync the dev, who fixes.
    - **Split rule** (only flows with two devs building, a one-slice feature run included, never bugfix), decided before the wave is spawned: if one dev would have nothing to do and the other has two or more independent items, give one to the idle dev; never from a dev already building. In a split, no two agents edit the same file: move its exact paths between the Owns: lines in PLAN.md, including the item's own test file, and log a DECISION. Run `strawhats worktree <idle dev>` if he has none. Add the idle dev's `### Slice X (<member>)` heading and `Owns:` line if missing. If only a prefix or glob covers the path, or the test file is shared, do not split.
-   - **Early check** (same flows): when one dev hands back a finished, committed slice while the other is still building substantial work, spawn **robin** in early-check mode. Skip it if both hand back together or the slice is tiny. Give her the requirement, `RUN/PLAN.md`, that slice's ACs, the author's worktree, `git diff <crew-branch>...<crew-branch>--<member>` and the `RUN/REVIEW.md` path. She appends `## Early check (<member>) — Robin` to `REVIEW.md`: findings and Evidence, no verdict.
+   - **Early check** (same flows, build wave only): when one dev hands back a finished, committed slice while the other is still building substantial work, spawn **robin** in early-check mode. Skip it if both hand back together or the slice is tiny. Give her the requirement, `RUN/PLAN.md`, that slice's ACs, the author's worktree, `git diff <crew-branch>...<crew-branch>--<member>` and the `RUN/REVIEW.md` path. She appends `## Early check (<member>) — Robin` to `REVIEW.md`: findings and Evidence, no verdict.
    - An early check is not a gate round: it does not change N and logs no gate head. The full gate still runs on the combined code, and round caps are unchanged. The author stays idle until Robin returns.
 4. **Scope.** Scope runs inside each member's fix/merge spawn (step 6): `strawhats scope <self>` before `strawhats merge <self>` (Chopper runs his own before his merge). Read the output from the log; off-slice files must be justified in DISCUSSION.md or reverted; pass it to Robin.
 5. **Pair review: one parallel wave; pair reviewers get model: "opus".** Both reviews go out in one message (each reviews the other's diff, `git diff <crew-branch>...<crew-branch>--<member>`, asking of every new test: "would this fail on the base code?"). No second review round: the re-check is folded into the gate, where Robin verifies the fixes. Log the outcome in DISCUSSION.md.
@@ -91,7 +91,7 @@ The final cut runs only after Robin APPROVE. If Robin says REQUEST CHANGES, skip
 The **rework loop**, if N < 3:
 1. Group the open findings by owner (whose slice owns the file; Chopper's tests count on a bugfix). The split rule (step 4.3) applies to rework waves too.
 2. `strawhats worktree <owner>` to sync each branch with the crew branch.
-3. Spawn the owners fresh in parallel (one message), with their findings to fix and commit (no partner pair check; Robin re-checks) and a merge order. Each fix spawn ends with `strawhats scope <self>` and its own `strawhats merge <self>` after committing, but merges only once the previous owner's new merge shows in the crew branch (two merges at once can collide); if it never does, hand back unmerged (no separate combine spawn); you read the scope output from the log.
+3. Spawn the owners fresh in parallel (one message), with their findings and a merge order. Each fixes, commits (no partner pair check; Robin re-checks) and runs `strawhats scope <self>`. The first in the order then runs `strawhats merge <self>`; the others hand back unmerged, and you then spawn each in turn only to merge (exit 3 as in step 4.6). You read the scope output from the log.
 4. N becomes N+1, then back to step 5 (it records the new gate HEAD and passes the diff since the last round).
 
 You may overrule a MAJOR finding only by writing a DECISION with evidence. You may never overrule a failing test or a security finding. If round 3 still fails, go to **8b**.
