@@ -147,11 +147,13 @@ test_early_check() {
 }
 test_souls_parallel() {
   need agents/nami.md "independent, separately reviewable slices"
-  need agents/robin.md "early check" "## Early check (<member>) — Robin" "no verdict" "gate rounds only" \
-    "leave git status as you found it"
+  local s; s="$(section agents/robin.md '^## Early check')"
+  need "$s" "early check" "## Early check (<member>) — Robin" "no verdict" "gate rounds only" \
+    "leave git status as you found it" "only untracked files your own test run created" "same format as above"
+  need agents/robin.md "4. In gate rounds, return this exact shape"
   # every line that asks for a "## Round N" header must say it is for gate rounds
   ! grep -F '## Round N' agents/robin.md | grep -qvi 'gate round' || fail "agents/robin.md: a '## Round N' line is not scoped to gate rounds"
-  need souls/luffy.md "idle dev" "opus"
+  need souls/luffy.md "idle dev" "opus" "step 4.3"
   need playbooks/feature.md "independent"
 }
 test_doc_version() {
