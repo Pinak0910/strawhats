@@ -35,7 +35,7 @@ git clone <your-strawhats-repo-url> ~/strawhats
 strawhats doctor
 ```
 
-After pulling crew updates, re-run `install.sh`; otherwise the plugin cache (hooks, agents, skills) stays old. `strawhats doctor` compares only the hooks, so it can say ok while agents and skills are stale. After updating to 0.5.0, start a new session and confirm `~/.claude/plugins/installed_plugins.json` shows 0.5.0.
+After pulling crew updates, re-run `install.sh`; otherwise the plugin cache (hooks, agents, skills) stays old. `strawhats doctor` compares only the hooks, so it can say ok while agents and skills are stale. After updating to 0.6.0, start a new session and confirm `~/.claude/plugins/installed_plugins.json` shows 0.6.0.
 
 `install.sh` does four things:
 - records the clone as the crew home
@@ -61,6 +61,9 @@ Always quote the headless requirement: `strawhats "<requirement>"`.
 Headless runs use `--permission-mode acceptEdits` with an allowlist of git, gh and common build and test
 tools. Add more tools with `STRAWHATS_EXTRA_TOOLS="Bash(docker:*)"`. The model defaults to opus; set
 `STRAWHATS_MODEL` to change it. Every member, headless Luffy included, runs at `effort: medium`; `STRAWHATS_EFFORT` overrides it for headless runs.
+That model setting is for headless Luffy only; never set STRAWHATS_MODEL below sonnet.
+
+Crew models are never below sonnet. Talk to Luffy on opus (set it with `/model`; the crew cannot switch it). Nami runs on sonnet, or opus for big or risky runs, and Luffy logs why. Franky, Usopp and Chopper huddle, build and fix on sonnet. Robin is always opus. Zoro and Brook stay on sonnet.
 
 ### Progress, logs and drift (plain bash, zero model tokens for the CLI itself; each member call is still one turn)
 
@@ -83,6 +86,9 @@ Env: `STRAWHATS_STALL_MIN` (minutes without a tick before 💤, default 5), `STR
 1. **Luffy** reads the project, classifies the task (feature, bugfix, refactor, tests, docs or review) and creates `strawhats/<slug>` in an isolated worktree. Your checkout is never touched.
 2. **Nami** writes the plan, with an `Owns:` line per slice. **Zoro** attacks it.
 3. **Franky** and **Usopp** huddle, each builds a slice in their own worktree, they review each other's code, fix, and each combines their own slice with `strawhats merge <self>`. Luffy runs `strawhats scope` after each hand-off.
+   - Pair reviewers run on opus, because the code they review was built on sonnet.
+   - When one dev would be idle and the other has independent items in separate files, Luffy gives one to the idle dev before spawning the wave. No two agents edit the same file. This never applies to bugfixes.
+   - If one dev finishes a sizeable slice while the other is still building, Robin may run an early check on it. It is not a gate round: the full gate still runs on the combined code, and round caps are unchanged.
 4. **Robin** is the gate: she runs the tests and lint herself and returns an evidence table. Only after Robin APPROVE does **Zoro** make the final cut.
 5. **Brook** updates the docs and writes `PR.md` with the real evidence and verdicts. His docs commits land after the gate, which `PR.md` states under Risks.
 6. **Luffy** opens a draft PR: only after Robin APPROVE, no BLOCKING from Zoro, and `PR.md` exists. Developers never open PRs.
