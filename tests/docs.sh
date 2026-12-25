@@ -170,14 +170,20 @@ test_push_check() {
   local go=skills/go/SKILL.md s n m
   s="$(section "$go" '^## 1[.]')"
   need "$s" "before any spawn (PR runs only)" '`--local`, the agreed terms say local' "the user chooses local at this check" \
-    'a headless run gets `no`' "DECISION (Luffy): local finish" 'Skip the check on a local finish and for `review` tasks' \
+    'a headless run gets `no`' '`0` (yes): continue.' '`3` (no), interactive: run `strawhats state waiting' \
+    '`3` (no), headless: do not ask. It is now a local finish' "printed line or error, and continue" "DECISION (Luffy): local finish" 'Skip the check on a local finish and for `review` tasks' \
     "strawhats can-push" "never switch gh accounts" 'strawhats state waiting' "fix access or switch the gh account" \
     "or finish locally" "headless: do not ask" "anything else (unknown"
   s="$(section "$go" '^## 8a[.]')"
-  need "$s" "On a local finish (section 1, step 5)" 'never `strawhats pr`' "push or PR creation is refused or fails"
+  need "$s" 'On a local finish (section 1, step 5: go by the DECISION logged in DISCUSSION.md, and honour a later request from the user to finish locally), run `strawhats state done-local` and never `strawhats pr`' \
+    'push or PR creation is refused or fails, run `strawhats state done-local` and remember why, and whether the push worked'
+  need "$(section "$go" '^## 10[.]')" "done-local with the branch name and why (if the push worked but PR creation failed, say the branch is on origin)"
   lacks "$s" "Unless \`--local\` was given"
   s="$(section user-skills/strawhats/SKILL.md '^## 3[.]')"
-  need "$s" "strawhats can-push" "before showing the terms" "skip local finishes and non-git folders" \
+  need "$s" "strawhats can-push" "before showing the terms" "(skip local finishes)" \
+    "A folder that isn't a git repo, or has no \`origin\` remote, has nothing to open a PR against: skip the check, propose a local finish" \
+    'exit `0`: carry on' 'exit `3` (no): show the printed line' "(the terms then say local)" "mention it in one line and carry on" \
+    "If the re-check still says no, or the answer is neither choice, ask again; do not show PR terms until it is settled" \
     "fix access or switch the gh account" "or finish locally" "anything else (unknown)" "Never switch gh accounts"
   n="$(grep -n -m1 'strawhats can-push' "$s" | cut -d: -f1)"; m="$(grep -n -m1 'Terms of the voyage' "$s" | cut -d: -f1)"
   [[ -n "$n" && -n "$m" ]] && (( n < m )) || fail "the kickoff must run can-push before the terms"
@@ -185,9 +191,10 @@ test_push_check() {
 test_chat_commands() {
   local k=user-skills/strawhats/SKILL.md s n m
   s="$(section "$k" '^## Chat commands')"
-  need "$s" 'exactly `board`, `status`, `doctor` or `active`' 'Run `strawhats <word>` once, with the lower-case word' \
+  need "$s" "ignoring case and surrounding spaces, are exactly" 'If `strawhats` is not found, say to run `install.sh`' 'exactly `board`, `status`, `doctor` or `active`' 'Run `strawhats <word>` once, with the lower-case word' \
     "errors too, and stop" "no greeting, no kickoff" 'exit 0 as "a run is active"' 'exit 1 as "no active run"' \
-    'for `board --watch`, run nothing' "terminal" 'Anything longer is a kickoff, e.g. "status page for my app"'
+    'for `board --watch` (any case), run nothing and say to run it in a terminal, because it never ends' \
+    'Anything else, including nothing, is a kickoff, e.g. "status page for my app"'
   n="$(grep -n -m1 '^## Chat commands' "$k" | cut -d: -f1)"; m="$(grep -n -m1 '^## 0[.]' "$k" | cut -d: -f1)"
   [[ -n "$n" && -n "$m" ]] && (( n < m )) || fail "$k: chat commands must come before step 0"
   need "$k" 'argument-hint: "[--local] [rough idea] | board | status | doctor | active"'

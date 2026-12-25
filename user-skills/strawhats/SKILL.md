@@ -18,11 +18,12 @@ Opening words from your buddy (may be empty): **$ARGUMENTS**
 ## Chat commands (check these first)
 If the opening words, ignoring case and surrounding spaces, are exactly `board`, `status`, `doctor` or `active`, this is a command, not a kickoff:
 - Run `strawhats <word>` once, with the lower-case word (`Board` runs `strawhats board`).
+- If `strawhats` is not found, say to run `install.sh`.
 - Show its output in a code block, errors too, and stop: no greeting, no kickoff, nothing else below.
 - `active` prints nothing: report exit 0 as "a run is active" and exit 1 as "no active run"; for any other exit, show the error.
 
-Exception: for `board --watch`, run nothing and say to run it in a terminal, because it never ends.
-Anything longer is a kickoff, e.g. "status page for my app": carry on with step 0.
+Exception: for `board --watch` (any case), run nothing and say to run it in a terminal, because it never ends.
+Anything else, including nothing, is a kickoff, e.g. "status page for my app": carry on with step 0.
 
 ## 0. Board the ship
 1. Run `command -v strawhats`. If missing, tell the user to run `install.sh` from their StrawHats clone, and stop.
@@ -48,9 +49,9 @@ Then go back and forth like a lead in a kickoff:
 - End every turn waiting for the user. Never spawn crew members, create worktrees, run `strawhats start`, or edit files during the discussion.
 
 ## 3. Agree the terms
-**Push check.** If the finish is a PR (skip local finishes and non-git folders), run `strawhats can-push` before showing the terms:
+**Push check.** If the finish is a PR (skip local finishes), run `strawhats can-push` before showing the terms. A folder that isn't a git repo, or has no `origin` remote, has nothing to open a PR against: skip the check, propose a local finish and say why. Otherwise go by the exit code:
 - exit `0`: carry on.
-- exit `3` (no): show the printed line and let your buddy choose: fix access or switch the gh account themselves, then you re-check; or finish locally (the terms then say local). Never switch gh accounts yourself.
+- exit `3` (no): show the printed line and let your buddy choose: fix access or switch the gh account themselves, then you re-check; or finish locally (the terms then say local). If the re-check still says no, or the answer is neither choice, ask again; do not show PR terms until it is settled. Never switch gh accounts yourself.
 - anything else (unknown): mention it in one line and carry on.
 
 When the picture is clear, present the **Terms of the voyage**:

@@ -66,7 +66,7 @@ Before any crew member is spawned on a PR run, the crew runs `strawhats can-push
 | `no:` | 3 | You are asked to fix access or finish locally; a headless run finishes locally |
 | `unknown:` | 4 | You are told in one line and the run continues |
 
-A `yes:` is no guarantee (branch rules can still refuse a push); the run then finishes locally.
+A `yes:` is no guarantee (branch rules can still refuse a push); the run then finishes locally. Only the first push URL is checked.
 
 Always quote the headless requirement: `strawhats "<requirement>"`.
 

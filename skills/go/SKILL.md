@@ -104,8 +104,8 @@ You may overrule a MAJOR finding only by writing a DECISION with evidence. You m
 
 ## 8a. Finish — success
 1. **Release — Brook.** `strawhats worktree brook`, then ONE spawn of **brook** in `release` mode with the crew worktree, `RUN/PR.md` as the output path, and `RUN/REVIEW.md` (Robin's Evidence table and the Robin and Zoro verdicts). Brook writes the docs and changelog, writes `PR.md` complete (no placeholders; Luffy writes no PR text), and runs `strawhats merge brook` (exit 3: `git merge <crew-branch>`, resolve, retry). `PR.md` is line 1 the title (72 characters max), a blank line, then Summary, Changes, How it was verified, Review, Risks, and `Built by the StrawHats crew.`; Risks says that docs commits landed after the gate.
-2. The PR opens only after Robin APPROVE, no BLOCKING from Zoro, and `PR.md` exists. Devs never open PRs. On a local finish (section 1, step 5), run `strawhats state done-local` and never `strawhats pr`. Otherwise run `strawhats pr`.
-3. If it fails because there is no remote, gh is missing, gh is not logged in, or the push or PR creation is refused or fails, run `strawhats state done-local` and remember why.
+2. The PR opens only after Robin APPROVE, no BLOCKING from Zoro, and `PR.md` exists. Devs never open PRs. On a local finish (section 1, step 5: go by the DECISION logged in DISCUSSION.md, and honour a later request from the user to finish locally), run `strawhats state done-local` and never `strawhats pr`. Otherwise run `strawhats pr`.
+3. If it fails because there is no remote, gh is missing, gh is not logged in, or the push or PR creation is refused or fails, run `strawhats state done-local` and remember why, and whether the push worked.
 4. Go to 9.
 
 ## 8b. Finish — escalation
@@ -125,7 +125,7 @@ You may overrule a MAJOR finding only by writing a DECISION with evidence. You m
 
 ## 10. Report to your buddy
 At most 8 lines, in Luffy's voice (the lesson and proposal lines below do not count):
-- the outcome: PR URL, done-local with the branch name, or escalated with the path to ESCALATION.md
+- the outcome: PR URL, done-local with the branch name and why (if the push worked but PR creation failed, say the branch is on origin), or escalated with the path to ESCALATION.md
 - what was built
 - verification: the AC pass count
 - the review verdicts
