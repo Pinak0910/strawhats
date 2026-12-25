@@ -193,11 +193,12 @@ cmd_merge() {
 
 cmd_can_push() {   # read-only: may the active gh account push to origin? 0 yes, 3 no, 4 unknown
   in_git || die "not inside a git repository"
-  local url perm
-  url="$(git -C "$(main_dir)" remote get-url --push origin 2>/dev/null)" || { echo "no: there is no 'origin' remote"; return 3; }
+  local url perm limit=()
+  url="$(git remote get-url --push origin 2>/dev/null)" || { echo "no: there is no 'origin' remote"; return 3; }
   command -v gh >/dev/null || { echo "no: gh is not installed"; return 3; }
   # the URL is passed so gh cannot pick a fork's parent; it and gh's stderr are never printed (a URL can hold a token)
-  perm="$(GH_PROMPT_DISABLED=1 gh repo view "$url" --json viewerPermission -q .viewerPermission 2>/dev/null)" || perm=""
+  command -v timeout >/dev/null && limit=(timeout 15)   # a stalled connection ends as 'unknown'; stock macOS has no timeout
+  perm="$(GH_PROMPT_DISABLED=1 ${limit[@]+"${limit[@]}"} gh repo view "$url" --json viewerPermission -q .viewerPermission 2>/dev/null)" || perm=""
   case "$perm" in
     ADMIN|MAINTAIN|WRITE) echo "yes: the active gh account can push to origin ($perm)";;
     READ|TRIAGE) echo "no: the active gh account has only $perm access to origin"; return 3;;
@@ -599,7 +600,7 @@ case "${1:-}" in
   active) cmd_active;;
   is-protected) shift; is_protected "${1:?ref}";;
   state) shift; cmd_state "$@";;
-  can-push) cmd_can_push;;
+  can-push) shift; (( $# == 0 )) || die "can-push takes no arguments"; cmd_can_push;;
   pr) shift; cmd_pr "$@";;
   finish) shift; cmd_finish;;
   lessons) shift; cmd_lessons "$@";;

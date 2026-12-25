@@ -110,10 +110,19 @@ push_repo() {
 printf 'gh %s\n' "$*" >> "$CALLS"
 [ "$1 $2" = "auth status" ] && exit 0
 echo "gh stderr for $3" >&2
+[ "$GH_PROMPT_DISABLED" = 1 ] || exit 1
 [ -n "$GH_OUT" ] && echo "$GH_OUT"
 exit "${GH_RC:-0}"
 EOF
-  chmod +x "$fake/gh"; export PATH="$fake:$PATH" GH_OUT="" GH_RC=0; : > "$CALLS"
+  # fake timeout: records the limit; TIMEOUT_HIT=1 acts as an expired one (124) without waiting
+  cat > "$fake/timeout" <<'EOF'
+#!/bin/sh
+echo "$1" >> "$CALLS.timeout"
+[ -n "$TIMEOUT_HIT" ] && exit 124
+shift; exec "$@"
+EOF
+  chmod +x "$fake/gh" "$fake/timeout"; export PATH="$fake:$PATH" GH_OUT="" GH_RC=0 TIMEOUT_HIT=""
+  : > "$CALLS"; : > "$CALLS.timeout"
 }
 # can_push <rc> <exact output>
 can_push() { run "$SH" can-push; assert_rc "$1"; [[ "$OUT" == "$2" ]] || fail "output '$OUT', wanted '$2'"; }
@@ -135,11 +144,16 @@ test_ac2_can_push_no_origin() {
   push_repo; git remote remove origin; GH_OUT=ADMIN
   can_push 3 "no: there is no 'origin' remote"; [[ ! -s "$CALLS" ]] || fail "gh was called: $(cat "$CALLS")"
 }
-test_ac2_can_push_no_gh_missing() {
-  push_repo; local nb="$TMP/nogh" c pth; mkdir -p "$nb"
-  for c in bash sh env git awk sed grep cat tr dirname basename; do
-    pth="$(command -v "$c")" && [[ "$pth" == /* ]] && ln -s "$pth" "$nb/$c"
+# link_tools <dir>: a PATH folder with the tools can-push needs, but no gh and no timeout
+link_tools() {
+  local c pth
+  for c in bash sh env git awk sed grep cat tr dirname basename readlink; do
+    pth="$(command -v "$c")" && [[ "$pth" == /* ]] && ln -s "$pth" "$1/$c"
   done
+}
+test_ac2_can_push_no_gh_missing() {
+  push_repo; local nb="$TMP/nogh"; mkdir -p "$nb"
+  link_tools "$nb"
   PATH="$nb" command -v gh >/dev/null && fail "fixture: gh still visible"
   PATH="$nb" can_push 3 "no: gh is not installed"
 }
@@ -149,6 +163,33 @@ test_ac3_can_push_unknown() {
   GH_OUT=ADMIN; can_push 4 "$u"                            # a failing gh is never trusted
   GH_RC=0
   for v in "" NONE null write; do GH_OUT="$v"; can_push 4 "$u"; done
+}
+test_ac3_can_push_gh_time_limit() {
+  push_repo; GH_OUT=ADMIN
+  can_push 0 "yes: the active gh account can push to origin (ADMIN)"
+  [[ "$(cat "$CALLS.timeout")" == 15 ]] || fail "gh not limited to 15s: $(cat "$CALLS.timeout")"
+  TIMEOUT_HIT=1 can_push 4 "unknown: gh could not tell whether you can push to origin (check: gh auth status)"
+}
+test_ac3_can_push_without_timeout_command() {
+  push_repo; GH_OUT=ADMIN; local nb="$TMP/notimeout"; mkdir -p "$nb"
+  link_tools "$nb"; ln -s "$TMP/fakegh/gh" "$nb/gh"
+  PATH="$nb" command -v timeout >/dev/null && fail "fixture: timeout still visible"
+  PATH="$nb" can_push 0 "yes: the active gh account can push to origin (ADMIN)"
+}
+test_ac1_can_push_submodule_uses_its_own_origin() {
+  push_repo; GH_OUT=ADMIN
+  git -c protocol.file.allow=always submodule add -q "$R" sub 2>/dev/null || fail "fixture: submodule add"
+  cd sub || exit 1
+  git remote set-url origin https://example.invalid/sub/gadget.git
+  can_push 0 "yes: the active gh account can push to origin (ADMIN)"
+  [[ "$(cat "$CALLS")" == "gh repo view https://example.invalid/sub/gadget.git "* ]] || fail "asked about: $(cat "$CALLS")"
+}
+test_ac3_can_push_takes_no_arguments() {
+  push_repo; GH_OUT=ADMIN; local a
+  for a in upstream --help ""; do
+    run "$SH" can-push "$a"; assert_rc 1; assert_has "can-push takes no arguments"; assert_lacks "yes:"
+  done
+  [[ ! -s "$CALLS" ]] || fail "gh was called: $(cat "$CALLS")"
 }
 test_ac3_can_push_outside_git_dies() {
   push_repo; local d; d="$(mktemp -d "$TMP/plain.XXXXXX")"; cd "$d" || exit 1
