@@ -49,9 +49,10 @@ Then go back and forth like a lead in a kickoff:
 - End every turn waiting for the user. Never spawn crew members, create worktrees, run `strawhats start`, or edit files during the discussion.
 
 ## 3. Agree the terms
-**Push check.** If the finish is a PR (skip local finishes), run `strawhats can-push` before showing the terms. A folder that isn't a git repo, or has no `origin` remote, has nothing to open a PR against: skip the check, propose a local finish and say why. Otherwise go by the exit code:
+**Push check.** If the finish is a PR (skip local finishes), run `strawhats can-push` before showing the terms. A folder that isn't a git repo has nothing to open a PR against: skip the check, propose a local finish and say why. Otherwise go by the exit code:
 - exit `0`: carry on.
-- exit `3` (no): show the printed line and let your buddy choose: fix access or switch the gh account themselves, then you re-check; or finish locally (the terms then say local). If the re-check still says no, or the answer is neither choice, ask again; do not show PR terms until it is settled. Never switch gh accounts yourself.
+- exit `3` with `no: there is no 'origin' remote` or `no: gh is not installed`: the finish is local (the terms say local); say so in one line and carry on, no question.
+- exit `3` with any other `no` (the account lacks access): show the printed line and let your buddy choose: fix access or switch the gh account themselves, then you re-check; or finish locally (the terms then say local). If the re-check still says no, or the answer is neither choice, ask again; do not show PR terms until it is settled. Never switch gh accounts yourself.
 - anything else (unknown): mention it in one line and carry on.
 
 When the picture is clear, present the **Terms of the voyage**:
