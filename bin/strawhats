@@ -567,7 +567,9 @@ aff_fail() { die "git failed: git $*"; }
 aff_git() { git -C "$AFF_TOP" "$@" || aff_fail "$@"; }          # for calls whose output is one value
 aff_maybe() {   # git calls where exit 1 means "no": output in AFF_OUT, returns 1 then, dies on any other failure.
   # never call it inside $( ): a die there exits with 1, which would read as "no"
-  local rc=0; AFF_OUT="$(git -C "$AFF_TOP" "$@")" || rc=$?
+  local rc=0; AFF_OUT="$(git -C "$AFF_TOP" "$@" 2>"$AFF_TMP")" || rc=$?
+  # a damaged ref file also exits 1; only the warning on stderr tells it from "no such ref"
+  [[ ! -s "$AFF_TMP" ]] || { cat "$AFF_TMP" >&2; aff_fail "$@"; }
   (( rc <= 1 )) || aff_fail "$@"
   return "$rc"
 }
@@ -607,7 +609,9 @@ aff_parse() {
     key="${line%%:*}"; val="${line#*:}"; val="${val#"${val%%[![:space:]]*}"}"
     if [[ -z "$cur" ]]; then aff_err_at "$n" "key before the first module"; continue; fi
     case "$key" in
-      paths) has_paths[$cur]=1;;
+      paths)
+        has_paths[$cur]=1
+        if [[ "$val" == *'**'* ]]; then aff_err_at "$n" "** is not supported; end a folder with /"; continue; fi;;
       tests)
         if [[ -n "${has_tests[$cur]:-}" && -z "${clash[$cur]:-}" ]] && [[ "$val" == none || "${M_NONE[$cur]}" == 1 ]]; then
           clash[$cur]=1; aff_err_at "$n" "tests: none beside another tests line"
@@ -646,14 +650,16 @@ aff_regex() {
 
 # aff_base: fills AFF_REV, the ref to compare with (empty if there is none)
 aff_base() {
-  local common sd cur="" run ref b
+  local common main sd cur="" run ref b tracked
   AFF_REV=""
-  common="$(aff_git rev-parse --path-format=absolute --git-common-dir)"; sd="$(dirname "$common")/.strawhats"
+  common="$(aff_git rev-parse --path-format=absolute --git-common-dir)"; main="$(dirname "$common")"; sd="$main/.strawhats"
   if aff_maybe symbolic-ref -q HEAD; then cur="${AFF_OUT#refs/heads/}"; fi     # stays empty when detached
   if [[ -f "$sd/BASE" && -f "$sd/BRANCH" ]]; then
-    run="$(cat "$sd/BRANCH")"
-    if [[ "$cur" == "$run" || "$cur" == "$run--"* ]]; then
-      b="$(cat "$sd/BASE")"
+    run="$(cat "$sd/BRANCH")"; b="$(cat "$sd/BASE")"
+    # run files that git tracks came with a branch, which must not choose its own base; icase for
+    # disks where .StrawHats/ is the same folder
+    tracked="$(aff_git -C "$main" ls-files -- ':(icase).strawhats')"
+    if [[ -z "$tracked" && -n "$run" && -n "$b" && ( "$cur" == "$run" || "$cur" == "$run--"* ) ]]; then
       for ref in "refs/remotes/origin/$b" "refs/heads/$b" "$b"; do
         if aff_has "$ref"; then AFF_REV="$ref"; return 0; fi
       done
@@ -697,6 +703,7 @@ cmd_affected() {
 
   # the base, and why the changes cannot be listed (if they cannot)
   local all=0 changed=unknown mb="" ahead
+  AFF_TMP="$(mktemp)" || die "mktemp failed"; trap 'rm -f "$AFF_TMP"' EXIT
   if ! aff_has HEAD; then AFF_BASE=none; whys+=("no commits yet")
   else
     if [[ -n "$given" ]]; then AFF_BASE="$given"; AFF_REV="$given"      # printed exactly as given
@@ -704,7 +711,7 @@ cmd_affected() {
       aff_base
       AFF_BASE="${AFF_REV#refs/remotes/}"; AFF_BASE="${AFF_BASE#refs/heads/}"; AFF_BASE="${AFF_BASE:-none}"
     fi
-    if [[ "$AFF_BASE" == none ]]; then whys+=("no base branch found (pass --base <ref>)")
+    if [[ -z "$AFF_REV" ]]; then whys+=("no base branch found (pass --base <ref>)")
     else
       if aff_maybe merge-base --all "$AFF_REV" HEAD; then mb="$AFF_OUT"; else whys+=("no common ancestor with $AFF_BASE"); fi
     fi
@@ -714,7 +721,6 @@ cmd_affected() {
   local -a files=() unmapped=() AFF_LIST=()
   local m p f u re hit
   if [[ -n "$mb" ]]; then
-    AFF_TMP="$(mktemp)" || die "mktemp failed"; trap 'rm -f "$AFF_TMP"' EXIT
     local -a diff=(diff --name-only -z --no-renames --no-relative --ignore-submodules=none)
     local -a others=(ls-files -z --others --exclude-standard)
     # three diffs: a staged edit undone only in the working tree would hide in one. They run for every
