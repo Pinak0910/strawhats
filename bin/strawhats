@@ -17,6 +17,7 @@
 #   strawhats scope <franky|usopp|chopper>  files changed outside the member's slice (Owns: in PLAN.md)
 #   strawhats is-protected <ref>         exit 0 if the branch is protected (STRAWHATS_PROTECTED), 1 if not
 #   strawhats state <running|waiting|escalated|done-local|aborted> ["note"]
+#   strawhats can-push                   can the active gh account push to origin? exit 0 yes, 3 no, 4 unknown (read-only)
 #   strawhats pr [--ready]               push the crew branch and open a (draft) PR from .strawhats/PR.md
 #   strawhats finish                     remove run worktrees (branches are kept)
 #   strawhats lessons                    print the private lessons folder (creates nothing)
@@ -190,6 +191,20 @@ cmd_merge() {
   fi
 }
 
+cmd_can_push() {   # read-only: may the active gh account push to origin? 0 yes, 3 no, 4 unknown
+  in_git || die "not inside a git repository"
+  local url perm limit=()
+  url="$(git remote get-url --push origin 2>/dev/null)" || { echo "no: there is no 'origin' remote"; return 3; }
+  command -v gh >/dev/null || { echo "no: gh is not installed"; return 3; }
+  # the URL is passed so gh cannot pick a fork's parent; it and gh's stderr are never printed (a URL can hold a token)
+  command -v timeout >/dev/null && limit=(timeout 15)   # a stalled connection ends as 'unknown'; stock macOS has no timeout
+  perm="$(GH_PROMPT_DISABLED=1 ${limit[@]+"${limit[@]}"} gh repo view "$url" --json viewerPermission -q .viewerPermission 2>/dev/null)" || perm=""
+  case "$perm" in
+    ADMIN|MAINTAIN|WRITE) echo "yes: the active gh account can push to origin ($perm)";;
+    READ|TRIAGE) echo "no: the active gh account has only $perm access to origin"; return 3;;
+    *) echo "unknown: gh could not tell whether you can push to origin (check: gh auth status)"; return 4;;
+  esac
+}
 cmd_pr() {
   ctx; local draft="--draft"; [[ "${1:-}" == --ready ]] && draft=""
   guard_target "$BRANCH"; auto_merge_note     # the pushed ref, never the PR's base
@@ -384,13 +399,13 @@ cmd_task() {
       *) die "unexpected argument: $1";; esac; done
     eta="${eta%m}"
     if (( eta_given )); then   # 10# so 08 is eight, not a bad octal number
-      [[ "$eta" =~ ^[0-9]{1,6}$ ]] && eta=$((10#$eta)) && (( eta > 0 )) || die "--eta wants minutes like 20m (a positive number)"
+      [[ "$eta" =~ ^[0-9]{1,6}$ ]] && eta=$((10#$eta)) && (( eta > 0 )) || die "--eta wants minutes like 3m (a positive number)"
     fi
     [[ "$steps" =~ ^[0-9]{1,6}$ ]] && steps=$((10#$steps)) && (( steps > 0 )) || die "--steps wants a positive number"
   fi
   case "$sub" in
     start)
-      (( eta_given )) || die "--eta <N>m is required (your estimate in minutes, e.g. --eta 20m)"
+      (( eta_given )) || die "--eta <N>m is required (your estimate in minutes, e.g. --eta 3m)"
       task_row "$m" start "eta=${eta}m steps=$steps job=$text"
       cmd_log "$m" "task start: $text (eta ${eta}m, $steps steps)";;
     tick)
@@ -585,6 +600,7 @@ case "${1:-}" in
   active) cmd_active;;
   is-protected) shift; is_protected "${1:?ref}";;
   state) shift; cmd_state "$@";;
+  can-push) shift; (( $# == 0 )) || die "can-push takes no arguments"; cmd_can_push;;
   pr) shift; cmd_pr "$@";;
   finish) shift; cmd_finish;;
   lessons) shift; cmd_lessons "$@";;

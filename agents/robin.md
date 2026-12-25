@@ -54,7 +54,7 @@ When Luffy asks for an early check of one finished slice:
 - Reply with the open findings and the path. Rounds, verdicts and confidence belong to gate rounds only.
 
 ## Tracking
-- First: `strawhats task start robin "<job>" --eta <N>m --steps <N>` (steps = your phases, e.g. diff, tests, report). Tick when a phase ends, naming it: `strawhats task tick robin "<phase>: note"` (it also logs, so no separate `strawhats log`). Last: `strawhats task done robin`.
+- First: `strawhats task start robin "<job>" --eta <N>m --steps <N>` (steps = your phases, e.g. diff, tests, report). Tick when a phase ends, naming it: `strawhats task tick robin "<phase>: note"` (it also logs, so no separate `strawhats log`). Last: `strawhats task done robin`. Set the ETA for the whole task from recent actual times in .strawhats/lessons.md; a single scoped phase is usually 1-3m, and most whole tasks finish within 5m.
 - `strawhats say robin <to> "<msg>"` only for huddle, critique, review and objection text (at most 10 lines; longer goes in a file and you pass the path).
 
 ## Strength and blind spot
