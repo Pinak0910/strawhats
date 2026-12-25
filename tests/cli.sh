@@ -96,6 +96,134 @@ test_tok_negative_correction() {
   run "$SH" tokens franky -0; assert_rc 1
 }
 
+# ---------- can-push ----------
+# push_repo: repo whose origin has a token-bearing push URL, and a fake gh that answers $GH_OUT with exit $GH_RC.
+# 'gh auth status' always succeeds: being logged in says nothing about push access.
+push_repo() {
+  new_repo
+  git remote add origin https://example.invalid/fetch/widget.git
+  PUSH_URL="https://x-token:s3cret@example.invalid/push/widget.git"
+  git remote set-url --push origin "$PUSH_URL"
+  local fake="$TMP/fakegh"; mkdir -p "$fake"
+  cat > "$fake/gh" <<'EOF'
+#!/bin/sh
+printf 'gh %s\n' "$*" >> "$CALLS"
+[ "$1 $2" = "auth status" ] && exit 0
+echo "gh stderr for $3" >&2
+[ "$GH_PROMPT_DISABLED" = 1 ] || exit 1
+[ -n "$GH_OUT" ] && echo "$GH_OUT"
+exit "${GH_RC:-0}"
+EOF
+  # fake timeout: records the limit; TIMEOUT_HIT=1 acts as an expired one (124) without waiting
+  cat > "$fake/timeout" <<'EOF'
+#!/bin/sh
+echo "$1" >> "$CALLS.timeout"
+[ -n "$TIMEOUT_HIT" ] && exit 124
+shift; exec "$@"
+EOF
+  chmod +x "$fake/gh" "$fake/timeout"; export PATH="$fake:$PATH" GH_OUT="" GH_RC=0 TIMEOUT_HIT=""
+  : > "$CALLS"; : > "$CALLS.timeout"
+}
+# can_push <rc> <exact output>
+can_push() { run "$SH" can-push; assert_rc "$1"; [[ "$OUT" == "$2" ]] || fail "output '$OUT', wanted '$2'"; }
+test_ac1_can_push_yes() {
+  push_repo; local p
+  for p in ADMIN MAINTAIN WRITE; do
+    GH_OUT=$p; can_push 0 "yes: the active gh account can push to origin ($p)"
+  done
+  cd "$CREW" || exit 1; can_push 0 "yes: the active gh account can push to origin (WRITE)"    # from a worktree
+  "$SH" state aborted >/dev/null; rm -rf "$SD"; cd "$R" || exit 1                             # no run needed
+  can_push 0 "yes: the active gh account can push to origin (WRITE)"; [[ ! -e "$SD" ]] || fail "created a run folder"
+}
+test_ac2_can_push_no_read_only_access() {
+  push_repo; local p
+  gh auth status || fail "fixture: fake gh auth status must succeed"
+  for p in READ TRIAGE; do GH_OUT=$p; can_push 3 "no: the active gh account has only $p access to origin"; done
+}
+test_ac2_can_push_no_origin() {
+  push_repo; git remote remove origin; GH_OUT=ADMIN
+  can_push 3 "no: there is no 'origin' remote"; [[ ! -s "$CALLS" ]] || fail "gh was called: $(cat "$CALLS")"
+}
+# link_tools <dir>: a PATH folder with the tools can-push needs, but no gh and no timeout
+link_tools() {
+  local c pth
+  for c in bash sh env git awk sed grep cat tr dirname basename readlink; do
+    pth="$(command -v "$c")" && [[ "$pth" == /* ]] && ln -s "$pth" "$1/$c"
+  done
+}
+test_ac2_can_push_no_gh_missing() {
+  push_repo; local nb="$TMP/nogh"; mkdir -p "$nb"
+  link_tools "$nb"
+  PATH="$nb" command -v gh >/dev/null && fail "fixture: gh still visible"
+  PATH="$nb" can_push 3 "no: gh is not installed"
+}
+test_ac3_can_push_unknown() {
+  push_repo; local u="unknown: gh could not tell whether you can push to origin (check: gh auth status)" v
+  GH_RC=1; can_push 4 "$u"
+  GH_OUT=ADMIN; can_push 4 "$u"                            # a failing gh is never trusted
+  GH_RC=0
+  for v in "" NONE null write; do GH_OUT="$v"; can_push 4 "$u"; done
+}
+test_ac3_can_push_gh_time_limit() {
+  push_repo; GH_OUT=ADMIN
+  can_push 0 "yes: the active gh account can push to origin (ADMIN)"
+  [[ "$(cat "$CALLS.timeout")" == 15 ]] || fail "gh not limited to 15s: $(cat "$CALLS.timeout")"
+  TIMEOUT_HIT=1 can_push 4 "unknown: gh could not tell whether you can push to origin (check: gh auth status)"
+}
+test_ac3_can_push_without_timeout_command() {
+  push_repo; GH_OUT=ADMIN; local nb="$TMP/notimeout"; mkdir -p "$nb"
+  link_tools "$nb"; ln -s "$TMP/fakegh/gh" "$nb/gh"
+  PATH="$nb" command -v timeout >/dev/null && fail "fixture: timeout still visible"
+  PATH="$nb" can_push 0 "yes: the active gh account can push to origin (ADMIN)"
+}
+test_ac1_can_push_submodule_uses_its_own_origin() {
+  push_repo; GH_OUT=ADMIN
+  git -c protocol.file.allow=always submodule add -q "$R" sub 2>/dev/null || fail "fixture: submodule add"
+  cd sub || exit 1
+  git remote set-url origin https://example.invalid/sub/gadget.git
+  can_push 0 "yes: the active gh account can push to origin (ADMIN)"
+  [[ "$(cat "$CALLS")" == "gh repo view https://example.invalid/sub/gadget.git "* ]] || fail "asked about: $(cat "$CALLS")"
+}
+test_ac3_can_push_takes_no_arguments() {
+  push_repo; GH_OUT=ADMIN; local a
+  for a in upstream --help ""; do
+    run "$SH" can-push "$a"; assert_rc 1; assert_has "can-push takes no arguments"; assert_lacks "yes:"
+  done
+  [[ ! -s "$CALLS" ]] || fail "gh was called: $(cat "$CALLS")"
+}
+test_ac3_can_push_outside_git_dies() {
+  push_repo; local d; d="$(mktemp -d "$TMP/plain.XXXXXX")"; cd "$d" || exit 1
+  RC=0; OUT="$("$SH" can-push 2>"$d.err")" || RC=$?; assert_rc 1
+  [[ -z "$OUT" ]] || fail "stdout not empty: $OUT"
+  file_has "$d.err" "not inside a git repository"; [[ ! -s "$CALLS" ]] || fail "gh was called"
+}
+test_ac4_can_push_read_only_and_url_not_shown() {
+  push_repo; local before after v
+  snap() { git rev-parse HEAD; git symbolic-ref HEAD; git for-each-ref; git status --porcelain --ignored; cat .git/config; find .strawhats -type f -not -path '*/wt/*' -exec cksum {} + | sort; }
+  before="$(snap)"
+  for v in "ADMIN 0" "READ 0" " 1"; do
+    GH_OUT="${v% *}" GH_RC="${v#* }" run "$SH" can-push
+    assert_lacks "example.invalid"; assert_lacks "s3cret"; assert_lacks "gh stderr"
+  done
+  after="$(snap)"; [[ "$before" == "$after" ]] || fail "repo changed"
+  [[ "$(sort -u "$CALLS")" == "gh repo view $PUSH_URL --json viewerPermission -q .viewerPermission" ]] || fail "gh calls: $(cat "$CALLS")"
+  [[ "$(wc -l < "$CALLS")" == 3 ]] || fail "expected 3 gh calls"
+}
+
+# ---------- ETA guidance ----------
+test_ac8_eta_guidance_in_agents_and_soul() {
+  local s="Set the ETA for the whole task from recent actual times in .strawhats/lessons.md; a single scoped phase is usually 1-3m, and most whole tasks finish within 5m." m
+  for m in brook chopper franky nami robin usopp zoro; do
+    grep -F 'strawhats task start' "$REPO/agents/$m.md" | grep -qF -- "$s" || fail "agents/$m.md: no ETA sentence on the task start line"
+  done
+  file_has "$REPO/souls/luffy.md" "$s"
+}
+test_ac8_eta_guidance_cli_examples() {
+  new_repo
+  run "$SH" task start franky "job"; assert_rc 1; assert_has "e.g. --eta 3m"; assert_lacks "20m"
+  run "$SH" task start franky "job" --eta soon; assert_rc 1; assert_has "like 3m"; assert_lacks "20m"
+}
+
 # ---------- AC-2: headless go ----------
 test_ac2_go_uses_medium_effort_and_opus() {
   new_repo; "$SH" state aborted >/dev/null; : > "$CALLS"
@@ -355,7 +483,7 @@ test_ac8_new_start_archives_tasks() {
 # ---------- AC-9: help ----------
 test_ac9_help_lists_new_commands() {
   run "$SH" --help; assert_rc 0
-  local c; for c in "task start" "task tick" "task done" "say" "board" "scope" "is-protected"; do
+  local c; for c in "task start" "task tick" "task done" "say" "board" "scope" "is-protected" "can-push"; do
     printf '%s\n' "$OUT" | grep -qE "^ *strawhats $c" || fail "--help does not list 'strawhats $c'"
   done
   assert_lacks "set -euo pipefail"

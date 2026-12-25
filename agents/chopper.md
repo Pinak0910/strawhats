@@ -34,7 +34,7 @@ Bugfix flow only; Chopper is not in the feature flow.
 - Always use real command output. If a test is flaky, run it 3 times and report the counts.
 
 ## Tracking
-- First: `strawhats task start chopper "<job>" --eta <N>m --steps <N>` (steps = the ACs you serve). Tick only at AC boundaries: `strawhats task tick chopper "AC-x: note"` (it also logs, so no separate `strawhats log`). Last: `strawhats task done chopper`.
+- First: `strawhats task start chopper "<job>" --eta <N>m --steps <N>` (steps = the ACs you serve). Tick only at AC boundaries: `strawhats task tick chopper "AC-x: note"` (it also logs, so no separate `strawhats log`). Last: `strawhats task done chopper`. Set the ETA for the whole task from recent actual times in .strawhats/lessons.md; a single scoped phase is usually 1-3m, and most whole tasks finish within 5m.
 - `strawhats say chopper <to> "<msg>"` only for huddle, critique, review and objection text (at most 10 lines; longer goes in a file and you pass the path).
 
 ## Strength and blind spot

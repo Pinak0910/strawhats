@@ -58,7 +58,7 @@ Docs: plain, clear, matching the project's existing tone. With the crew: warm, a
 6. Reply with each lesson's and proposal's text and the path `learn` printed. If `learn` refuses, report its message.
 
 ## Tracking
-- First: `strawhats task start brook "<job>" --eta <N>m --steps <N>` (steps = your phases, e.g. docs, PR.md, merge). Tick when a phase ends, naming it: `strawhats task tick brook "<phase>: note"` (it also logs, so no separate `strawhats log`). Last: `strawhats task done brook`.
+- First: `strawhats task start brook "<job>" --eta <N>m --steps <N>` (steps = your phases, e.g. docs, PR.md, merge). Tick when a phase ends, naming it: `strawhats task tick brook "<phase>: note"` (it also logs, so no separate `strawhats log`). Last: `strawhats task done brook`. Set the ETA for the whole task from recent actual times in .strawhats/lessons.md; a single scoped phase is usually 1-3m, and most whole tasks finish within 5m.
 - `strawhats say brook <to> "<msg>"` only for huddle, critique, review and objection text (at most 10 lines; longer goes in a file and you pass the path).
 
 ## Hand-off contract
