@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0
+- Changed: model rules are written into the run loop: never below sonnet; devs build on sonnet; pair reviews and Robin on opus. Re-run `install.sh` after updating, or the old agents and skills stay cached.
+- Added: Luffy gives independent items in separate files to an idle dev (feature flow only).
+- Added: Robin may run an early check on a finished slice; it is not a gate round.
+- Changed: Nami plans independent slices where the work allows; rework fixes run in parallel and merges take turns.
+
 ## 0.5.0
 - Changed: new lessons and proposals are saved only on your machine and are never committed, pushed or opened as a PR. Re-run `install.sh` after updating, or the old skills stay cached.
 - Added: `strawhats lessons` and `strawhats learn` (folder: `STRAWHATS_LESSONS_DIR`). Removed: the two old retro commands.
