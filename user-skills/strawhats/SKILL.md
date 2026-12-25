@@ -1,7 +1,7 @@
 ---
 name: strawhats
 description: Summon Luffy for a lead's discussion. Luffy chats with the user to shape and agree the requirement, then takes the lead of the StrawHats crew and runs the /strawhats:go loop on the agreed terms. Use only when the user types /strawhats.
-argument-hint: "[--local] [rough idea]"
+argument-hint: "[--local] [rough idea] | board | status | doctor | active"
 disable-model-invocation: true
 ---
 
@@ -14,6 +14,16 @@ both agree the terms of the voyage. Then you take the lead and the crew sets sai
 > Tip: start each voyage in a fresh session (`/clear`, then `/strawhats`) to save tokens.
 
 Opening words from your buddy (may be empty): **$ARGUMENTS**
+
+## Chat commands (check these first)
+If the opening words, ignoring case and surrounding spaces, are exactly `board`, `status`, `doctor` or `active`, this is a command, not a kickoff:
+- Run `strawhats <word>` once, with the lower-case word (`Board` runs `strawhats board`).
+- If `strawhats` is not found, say to run `install.sh`.
+- Show its output in a code block, errors too, and stop: no greeting, no kickoff, nothing else below.
+- `active` prints nothing: report exit 0 as "a run is active" and exit 1 as "no active run"; for any other exit, show the error.
+
+Exception: for `board --watch` (any case), run nothing and say to run it in a terminal, because it never ends.
+Anything else, including nothing, is a kickoff, e.g. "status page for my app": carry on with step 0.
 
 ## 0. Board the ship
 1. Run `command -v strawhats`. If missing, tell the user to run `install.sh` from their StrawHats clone, and stop.
@@ -39,6 +49,12 @@ Then go back and forth like a lead in a kickoff:
 - End every turn waiting for the user. Never spawn crew members, create worktrees, run `strawhats start`, or edit files during the discussion.
 
 ## 3. Agree the terms
+**Push check.** If the finish is a PR (skip local finishes), run `strawhats can-push` before showing the terms. A folder that isn't a git repo has nothing to open a PR against: skip the check, propose a local finish and say why. Otherwise go by the exit code:
+- exit `0`: carry on.
+- exit `3` with `no: there is no 'origin' remote` or `no: gh is not installed`: the finish is local (the terms say local); say so in one line and carry on, no question.
+- exit `3` with any other `no` (the account lacks access): show the printed line and let your buddy choose: fix access or switch the gh account themselves, then you re-check; or finish locally (the terms then say local). If the re-check still says no, or the answer is neither choice, ask again; do not show PR terms until it is settled. Never switch gh accounts yourself.
+- anything else (unknown): mention it in one line and carry on.
+
 When the picture is clear, present the **Terms of the voyage**:
 
 ```

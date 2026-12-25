@@ -24,11 +24,11 @@ chmod +x "$TMP/bin/claude" "$TMP/bin/gh"
 export PATH="$TMP/bin:$PATH"
 
 # ---------- fixtures ----------
-# new_repo [slug]: temp git repo on main with a started run; cd into it; sets R, SD, CREW
+# new_repo [slug]: temp git repo on main with a started run; cd into it; sets R, SD, CREW, START_OUT
 new_repo() {
   R="$(mktemp -d "$TMP/repo.XXXXXX")"; cd "$R" || exit 1
   git init -q -b main; echo base > README.md; mkdir -p bin tests; git add -A; git commit -q -m "chore: base"
-  "$SH" start "${1:-demo}" >/dev/null || fail "fixture: start failed"
+  START_OUT="$("$SH" start "${1:-demo}")" || fail "fixture: start failed"
   SD="$R/.strawhats"; CREW="$SD/wt/crew"
 }
 write_plan() {
@@ -43,6 +43,8 @@ Owns: `README.md`
 - docs
 EOF
 }
+# transcript <file> <text...>: one JSON-encoded tool result per text, as a session transcript stores command output
+transcript() { local f="$1" t; shift; for t in "$@"; do jq -nc --arg o "$t" '{type:"user",message:{content:[{type:"tool_result",content:$o}]}}'; done > "$f"; }
 # commit_file <worktree> <path>: add a file and commit
 commit_file() { mkdir -p "$(dirname "$1/$2")"; echo "$RANDOM" > "$1/$2"; git -C "$1" add -A; git -C "$1" commit -q -m "feat: $2"; }
 # backdate <member> <minutes> [event]: shift TASKS.md rows of a member (optionally only one event) into the past
@@ -94,6 +96,134 @@ test_tok_negative_correction() {
   printf '%s\n' "$OUT" | grep -qE '^  usopp +800 +44%$' || fail "usopp: $OUT"
   printf '%s\n' "$OUT" | grep -qE '^  total +1800$' || fail "total: $OUT"
   run "$SH" tokens franky -0; assert_rc 1
+}
+
+# ---------- can-push ----------
+# push_repo: repo whose origin has a token-bearing push URL, and a fake gh that answers $GH_OUT with exit $GH_RC.
+# 'gh auth status' always succeeds: being logged in says nothing about push access.
+push_repo() {
+  new_repo
+  git remote add origin https://example.invalid/fetch/widget.git
+  PUSH_URL="https://x-token:s3cret@example.invalid/push/widget.git"
+  git remote set-url --push origin "$PUSH_URL"
+  local fake="$TMP/fakegh"; mkdir -p "$fake"
+  cat > "$fake/gh" <<'EOF'
+#!/bin/sh
+printf 'gh %s\n' "$*" >> "$CALLS"
+[ "$1 $2" = "auth status" ] && exit 0
+echo "gh stderr for $3" >&2
+[ "$GH_PROMPT_DISABLED" = 1 ] || exit 1
+[ -n "$GH_OUT" ] && echo "$GH_OUT"
+exit "${GH_RC:-0}"
+EOF
+  # fake timeout: records the limit; TIMEOUT_HIT=1 acts as an expired one (124) without waiting
+  cat > "$fake/timeout" <<'EOF'
+#!/bin/sh
+echo "$1" >> "$CALLS.timeout"
+[ -n "$TIMEOUT_HIT" ] && exit 124
+shift; exec "$@"
+EOF
+  chmod +x "$fake/gh" "$fake/timeout"; export PATH="$fake:$PATH" GH_OUT="" GH_RC=0 TIMEOUT_HIT=""
+  : > "$CALLS"; : > "$CALLS.timeout"
+}
+# can_push <rc> <exact output>
+can_push() { run "$SH" can-push; assert_rc "$1"; [[ "$OUT" == "$2" ]] || fail "output '$OUT', wanted '$2'"; }
+test_ac1_can_push_yes() {
+  push_repo; local p
+  for p in ADMIN MAINTAIN WRITE; do
+    GH_OUT=$p; can_push 0 "yes: the active gh account can push to origin ($p)"
+  done
+  cd "$CREW" || exit 1; can_push 0 "yes: the active gh account can push to origin (WRITE)"    # from a worktree
+  "$SH" state aborted >/dev/null; rm -rf "$SD"; cd "$R" || exit 1                             # no run needed
+  can_push 0 "yes: the active gh account can push to origin (WRITE)"; [[ ! -e "$SD" ]] || fail "created a run folder"
+}
+test_ac2_can_push_no_read_only_access() {
+  push_repo; local p
+  gh auth status || fail "fixture: fake gh auth status must succeed"
+  for p in READ TRIAGE; do GH_OUT=$p; can_push 3 "no: the active gh account has only $p access to origin"; done
+}
+test_ac2_can_push_no_origin() {
+  push_repo; git remote remove origin; GH_OUT=ADMIN
+  can_push 3 "no: there is no 'origin' remote"; [[ ! -s "$CALLS" ]] || fail "gh was called: $(cat "$CALLS")"
+}
+# link_tools <dir>: a PATH folder with the tools can-push needs, but no gh and no timeout
+link_tools() {
+  local c pth
+  for c in bash sh env git awk sed grep cat tr dirname basename readlink; do
+    pth="$(command -v "$c")" && [[ "$pth" == /* ]] && ln -s "$pth" "$1/$c"
+  done
+}
+test_ac2_can_push_no_gh_missing() {
+  push_repo; local nb="$TMP/nogh"; mkdir -p "$nb"
+  link_tools "$nb"
+  PATH="$nb" command -v gh >/dev/null && fail "fixture: gh still visible"
+  PATH="$nb" can_push 3 "no: gh is not installed"
+}
+test_ac3_can_push_unknown() {
+  push_repo; local u="unknown: gh could not tell whether you can push to origin (check: gh auth status)" v
+  GH_RC=1; can_push 4 "$u"
+  GH_OUT=ADMIN; can_push 4 "$u"                            # a failing gh is never trusted
+  GH_RC=0
+  for v in "" NONE null write; do GH_OUT="$v"; can_push 4 "$u"; done
+}
+test_ac3_can_push_gh_time_limit() {
+  push_repo; GH_OUT=ADMIN
+  can_push 0 "yes: the active gh account can push to origin (ADMIN)"
+  [[ "$(cat "$CALLS.timeout")" == 15 ]] || fail "gh not limited to 15s: $(cat "$CALLS.timeout")"
+  TIMEOUT_HIT=1 can_push 4 "unknown: gh could not tell whether you can push to origin (check: gh auth status)"
+}
+test_ac3_can_push_without_timeout_command() {
+  push_repo; GH_OUT=ADMIN; local nb="$TMP/notimeout"; mkdir -p "$nb"
+  link_tools "$nb"; ln -s "$TMP/fakegh/gh" "$nb/gh"
+  PATH="$nb" command -v timeout >/dev/null && fail "fixture: timeout still visible"
+  PATH="$nb" can_push 0 "yes: the active gh account can push to origin (ADMIN)"
+}
+test_ac1_can_push_submodule_uses_its_own_origin() {
+  push_repo; GH_OUT=ADMIN
+  git -c protocol.file.allow=always submodule add -q "$R" sub 2>/dev/null || fail "fixture: submodule add"
+  cd sub || exit 1
+  git remote set-url origin https://example.invalid/sub/gadget.git
+  can_push 0 "yes: the active gh account can push to origin (ADMIN)"
+  [[ "$(cat "$CALLS")" == "gh repo view https://example.invalid/sub/gadget.git "* ]] || fail "asked about: $(cat "$CALLS")"
+}
+test_ac3_can_push_takes_no_arguments() {
+  push_repo; GH_OUT=ADMIN; local a
+  for a in upstream --help ""; do
+    run "$SH" can-push "$a"; assert_rc 1; assert_has "can-push takes no arguments"; assert_lacks "yes:"
+  done
+  [[ ! -s "$CALLS" ]] || fail "gh was called: $(cat "$CALLS")"
+}
+test_ac3_can_push_outside_git_dies() {
+  push_repo; local d; d="$(mktemp -d "$TMP/plain.XXXXXX")"; cd "$d" || exit 1
+  RC=0; OUT="$("$SH" can-push 2>"$d.err")" || RC=$?; assert_rc 1
+  [[ -z "$OUT" ]] || fail "stdout not empty: $OUT"
+  file_has "$d.err" "not inside a git repository"; [[ ! -s "$CALLS" ]] || fail "gh was called"
+}
+test_ac4_can_push_read_only_and_url_not_shown() {
+  push_repo; local before after v
+  snap() { git rev-parse HEAD; git symbolic-ref HEAD; git for-each-ref; git status --porcelain --ignored; cat .git/config; find .strawhats -type f -not -path '*/wt/*' -exec cksum {} + | sort; }
+  before="$(snap)"
+  for v in "ADMIN 0" "READ 0" " 1"; do
+    GH_OUT="${v% *}" GH_RC="${v#* }" run "$SH" can-push
+    assert_lacks "example.invalid"; assert_lacks "s3cret"; assert_lacks "gh stderr"
+  done
+  after="$(snap)"; [[ "$before" == "$after" ]] || fail "repo changed"
+  [[ "$(sort -u "$CALLS")" == "gh repo view $PUSH_URL --json viewerPermission -q .viewerPermission" ]] || fail "gh calls: $(cat "$CALLS")"
+  [[ "$(wc -l < "$CALLS")" == 3 ]] || fail "expected 3 gh calls"
+}
+
+# ---------- ETA guidance ----------
+test_ac8_eta_guidance_in_agents_and_soul() {
+  local s="Set the ETA for the whole task from recent actual times in .strawhats/lessons.md; a single scoped phase is usually 1-3m, and most whole tasks finish within 5m." m
+  for m in brook chopper franky nami robin usopp zoro; do
+    grep -F 'strawhats task start' "$REPO/agents/$m.md" | grep -qF -- "$s" || fail "agents/$m.md: no ETA sentence on the task start line"
+  done
+  file_has "$REPO/souls/luffy.md" "$s"
+}
+test_ac8_eta_guidance_cli_examples() {
+  new_repo
+  run "$SH" task start franky "job"; assert_rc 1; assert_has "e.g. --eta 3m"; assert_lacks "20m"
+  run "$SH" task start franky "job" --eta soon; assert_rc 1; assert_has "like 3m"; assert_lacks "20m"
 }
 
 # ---------- AC-2: headless go ----------
@@ -355,7 +485,7 @@ test_ac8_new_start_archives_tasks() {
 # ---------- AC-9: help ----------
 test_ac9_help_lists_new_commands() {
   run "$SH" --help; assert_rc 0
-  local c; for c in "task start" "task tick" "task done" "say" "board" "scope" "is-protected"; do
+  local c; for c in "task start" "task tick" "task done" "say" "board" "scope" "is-protected" "can-push"; do
     printf '%s\n' "$OUT" | grep -qE "^ *strawhats $c" || fail "--help does not list 'strawhats $c'"
   done
   assert_lacks "set -euo pipefail"
@@ -566,7 +696,7 @@ test_z2_stale_run_stops_blocking_hook_go_and_start() {
 }
 test_z2_stale_run_stops_blocking_stop_guard() {
   new_repo; local tr="$TMP/transcript.jsonl" j
-  echo 'ran: strawhats start demo' > "$tr"
+  transcript "$tr" "$START_OUT"
   j="$(jq -nc --arg c "$R" --arg t "$tr" '{cwd:$c,transcript_path:$t}')"
   OUT="$("$REPO/hooks/stop-guard.sh" <<<"$j" 2>&1)"; RC=$?; assert_rc 2; assert_has "don't stop yet"
   rm -f "$SD/.stop-blocks"; stale_run 7
@@ -574,7 +704,7 @@ test_z2_stale_run_stops_blocking_stop_guard() {
 }
 test_b1_stop_guard_allows_stop_while_member_task_open() {
   new_repo; local tr="$TMP/transcript.jsonl" j
-  echo 'ran: strawhats start demo' > "$tr"
+  transcript "$tr" "$START_OUT"
   j="$(jq -nc --arg c "$R" --arg t "$tr" '{cwd:$c,transcript_path:$t}')"
   "$SH" task start usopp "job" --eta 5m --steps 1 >/dev/null
   OUT="$("$REPO/hooks/stop-guard.sh" <<<"$j" 2>&1)"; RC=$?; assert_rc 0           # a member is mid-task (e.g. a subagent's Stop)
@@ -583,11 +713,42 @@ test_b1_stop_guard_allows_stop_while_member_task_open() {
   rm -f "$SD/.stop-blocks"; "$SH" task start luffy "run" --eta 5m --steps 1 >/dev/null
   OUT="$("$REPO/hooks/stop-guard.sh" <<<"$j" 2>&1)"; RC=$?; assert_rc 2   # Luffy's own open task must not exempt Luffy
 }
+# stop_guard <transcript>: run the Stop hook for this repo; sets OUT, RC
+stop_guard() { OUT="$(jq -nc --arg c "$R" --arg t "$1" '{cwd:$c,transcript_path:$t}' | "$REPO/hooks/stop-guard.sh" 2>&1)"; RC=$?; }
+test_stop_guard_ignores_skill_text_status_and_board() {
+  new_repo; local tr="$TMP/transcript.jsonl" st bd
+  st="$("$SH" status)"; bd="$("$SH" board)"
+  transcript "$tr" "$(cat "$REPO/user-skills/strawhats/SKILL.md")" "$(cat "$REPO/skills/go/SKILL.md")" "$st" "$bd"
+  stop_guard "$tr"; assert_rc 0
+}
+test_stop_guard_blocks_on_this_runs_start_output() {
+  new_repo; local tr="$TMP/transcript.jsonl"
+  transcript "$tr" "$START_OUT"
+  stop_guard "$tr"; assert_rc 2; assert_has "don't stop yet"
+}
+test_stop_guard_ignores_an_earlier_runs_start_output() {
+  new_repo first; local tr="$TMP/transcript.jsonl" old="$START_OUT"
+  "$SH" state aborted >/dev/null; "$SH" start second >/dev/null || fail "second start failed"
+  transcript "$tr" "strawhats start first" "$old"
+  stop_guard "$tr"; assert_rc 0
+}
+test_stop_guard_allows_stop_without_branch_or_base() {
+  new_repo; local tr="$TMP/transcript.jsonl" f
+  transcript "$tr" "strawhats start demo" "$START_OUT"
+  for f in BRANCH BASE; do
+    mv "$SD/$f" "$TMP/$f.bak"
+    stop_guard "$tr"; assert_rc 0; [[ -z "$OUT" ]] || fail "$f missing: $OUT"
+    : > "$SD/$f"; stop_guard "$tr"; assert_rc 0                                  # empty
+    rm "$SD/$f"; mkdir "$SD/$f"; stop_guard "$tr"; assert_rc 0                   # unreadable (also as root)
+    [[ -z "$OUT" ]] || fail "$f unreadable: $OUT"
+    rmdir "$SD/$f"; mv "$TMP/$f.bak" "$SD/$f"
+  done
+}
 # mtime <file>: epoch mtime, GNU then BSD
 mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
 test_r3_stop_guard_allowed_stop_keeps_heartbeat() {
   new_repo; local tr="$TMP/transcript.jsonl" j m0
-  echo 'ran: strawhats start demo' > "$tr"
+  transcript "$tr" "$START_OUT"
   j="$(jq -nc --arg c "$R" --arg t "$tr" '{cwd:$c,transcript_path:$t}')"
   touch -d "330 minutes ago" "$SD/STATUS.md"; m0="$(mtime "$SD/STATUS.md")"
   local i; for i in 1 2 3; do OUT="$("$REPO/hooks/stop-guard.sh" <<<"$j" 2>&1)"; RC=$?; done
@@ -658,7 +819,7 @@ test_bug3_start_archives_stop_guard_log() {
 # ---------- followups: stale member tasks, unreadable plugin cache (AC-1, AC-2, Z1, Z2) ----------
 test_ac1_stop_guard_stale_member_task_does_not_exempt() {
   new_repo; local tr="$TMP/transcript.jsonl" j
-  echo 'ran: strawhats start demo' > "$tr"
+  transcript "$tr" "$START_OUT"
   j="$(jq -nc --arg c "$R" --arg t "$tr" '{cwd:$c,transcript_path:$t}')"
   export STRAWHATS_TASK_TTL_MIN=5
   "$SH" task start usopp "job" --eta 5m --steps 1 >/dev/null
@@ -915,6 +1076,867 @@ test_les_no_run_needed() {
   git rev-parse --git-dir >/dev/null 2>&1 && fail "fixture: $W is inside a git repo"
   learn_ok chopper "no repo, no run"
   [[ ! -e "$W/.strawhats" ]] || fail "created a run folder"
+}
+
+# ---------- affected ----------
+# aff_repo [file...]: temp repo holding the map read from stdin plus the files, committed on main; then on branch feat
+aff_repo() {
+  R="$(mktemp -d "$TMP/aff.XXXXXX")"; cd "$R" || exit 1
+  git init -q -b main; cat > strawhats.modules
+  local f; for f in "$@"; do aff_put "$f"; done
+  git add -A; git commit -q -m base; git switch -q -c feat
+}
+aff_put() { mkdir -p "$(dirname "./$1")"; echo "${2:-x}" >> "./$1"; }
+aff_commit() { git add -A; git commit -q -m change; }
+# aff <rc> [args...]: run affected; stdout must equal the text on stdin exactly; stderr is left in ERR
+aff() {
+  local rc="$1" want; shift; want="$(cat)"
+  OUT="$("$SH" affected "$@" 2>"$TMP/aff.err")"; RC=$?; ERR="$(cat "$TMP/aff.err")"
+  assert_rc "$rc"
+  [[ "$OUT" == "$want" ]] || fail "stdout differs (stderr: $ERR)"$'\n'"$(diff <(printf '%s\n' "$want") <(printf '%s\n' "$OUT"))"
+}
+# aff_err <text> [args...]: exit 1, nothing on stdout, the text on stderr
+aff_err() {
+  local msg="$1"; shift
+  aff 1 "$@" </dev/null
+  [[ "$ERR" == *"$msg"* ]] || fail "stderr lacks '$msg': $ERR"
+}
+# aff_shop: web uses api uses db; assets has no tests; a and b use each other
+aff_shop() {
+  aff_repo db/x api/x web/x assets/x a/x b/x <<'EOF'
+# invented shop
+[web]
+paths: web/
+tests: make web
+tests: make lint
+uses: api
+[api]
+paths: api/
+tests: make api
+tests: make lint
+uses: db
+[db]
+paths: db/
+tests: make db
+[assets]
+paths: assets/
+tests: none
+[a]
+paths: a/
+tests: make a
+uses: b
+[b]
+paths: b/
+tests: make b
+uses: a
+[meta]
+paths: strawhats.modules
+tests: make meta
+EOF
+}
+
+test_aff_uses_indirect() {
+  aff_shop; aff_put db/x; aff_commit
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 1 files
+module: web (uses api)
+module: api (uses db)
+module: db (changed)
+test: make web
+test: make lint
+test: make api
+test: make db
+EOF
+}
+test_aff_uses_not_backwards() {
+  aff_shop; aff_put web/x; aff_commit
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 1 files
+module: web (changed)
+test: make web
+test: make lint
+EOF
+}
+test_aff_uses_cycle() {
+  aff_shop; aff_put b/x; aff_commit
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 1 files
+module: a (uses b)
+module: b (changed)
+test: make a
+test: make b
+EOF
+}
+test_aff_uses_first_due_before_round() {
+  # mid comes first and top lists it first: mid joins in the same round, so top must still name low
+  aff_repo low/x mid/x top/x <<'EOF'
+[mid]
+paths: mid/
+tests: t mid
+uses: low
+[top]
+paths: top/
+tests: t top
+uses: mid low
+[low]
+paths: low/
+tests: t low
+EOF
+  aff_put low/x
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 1 files
+note: no commits ahead of main; only uncommitted and untracked files count
+module: mid (uses low)
+module: top (uses low)
+module: low (changed)
+test: t mid
+test: t top
+test: t low
+EOF
+}
+
+aff_one() {   # one module "lib" over lib/, one "other" so that a wrong claim would show
+  aff_repo lib/a lib/b other/x <<'EOF'
+[lib]
+paths: lib/
+tests: t lib
+[other]
+paths: other/
+paths: strawhats.modules
+tests: t other
+EOF
+}
+aff_lib_due() {   # <changed count>
+  aff 0 <<EOF
+result: affected
+base: main
+changed: $1 files
+module: lib (changed)
+test: t lib
+EOF
+}
+test_aff_changes_committed() { aff_one; aff_put lib/a; aff_commit; aff_lib_due 1; }
+test_aff_changes_staged() { aff_one; aff_put lib/a; git add -A; git status --porcelain | grep -q '^M ' || fail fixture
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 1 files
+note: no commits ahead of main; only uncommitted and untracked files count
+module: lib (changed)
+test: t lib
+EOF
+}
+test_aff_changes_unstaged() { aff_one; aff_put other/x; aff_commit; aff_put lib/a
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 2 files
+module: lib (changed)
+module: other (changed)
+test: t lib
+test: t other
+EOF
+}
+test_aff_changes_untracked() { aff_one; aff_put other/x; aff_commit; git reset -q --hard main; aff_put lib/new
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 1 files
+note: no commits ahead of main; only uncommitted and untracked files count
+module: lib (changed)
+test: t lib
+EOF
+}
+test_aff_changes_staged_then_undone() {
+  aff_one; aff_put lib/a y; git add -A; git show main:lib/a > lib/a; aff_put other/x
+  git commit -q -m other -- other/x
+  [[ -z "$(git diff --name-only main -- lib)" ]] || fail fixture
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 2 files
+module: lib (changed)
+module: other (changed)
+test: t lib
+test: t other
+EOF
+}
+test_aff_changes_committed_then_undone_in_tree() {
+  aff_one; aff_put lib/a; aff_commit; git show main:lib/a > lib/a; aff_lib_due 1
+}
+test_aff_changes_deleted() { aff_one; git rm -q lib/a; aff_commit; aff_lib_due 1; rm lib/b; aff_lib_due 2; }
+test_aff_changes_rename_both_sides() {
+  aff_one; git mv lib/a other/a; aff_commit
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 2 files
+module: lib (changed)
+module: other (changed)
+test: t lib
+test: t other
+EOF
+}
+test_aff_changes_diff_config_ignored() {
+  aff_one; git config diff.relative true; git config diff.renames true; aff_put lib/a; aff_commit
+  cd lib || exit 1; aff_lib_due 1
+}
+
+# aff_all <base> <why> [extra line...]: a two module map where everything is due
+aff_all() {
+  local base="$1" why="$2"; shift 2
+  aff 0 <<EOF
+result: all
+base: $base
+changed: ${CHANGED:-unknown}
+why: $why
+${1:+$1
+}module: lib (all)
+module: other (all)
+test: t lib
+test: t other
+EOF
+}
+test_aff_all_unmapped() {
+  aff_one; aff_put stray.txt; aff_put lib/a; aff_commit
+  CHANGED="2 files" aff_all main "unmapped file: stray.txt"
+}
+test_aff_all_unmapped_more_and_odd_names() {
+  aff_one; local i; for i in 01 02 03 04 05 06 07 08 09 10 11 12; do aff_put "u$i"; done
+  local want="result: all
+base: main
+changed: 12 files"
+  for i in 01 02 03 04 05 06 07 08 09 10; do want+=$'\n'"why: unmapped file: u$i"; done
+  want+="
+why: and 2 more unmapped files
+note: no commits ahead of main; only uncommitted and untracked files count
+module: lib (all)
+module: other (all)
+test: t lib
+test: t other"
+  aff 0 <<< "$want"
+  rm u*; printf 'x' > $'n\nl'
+  aff 0 <<'EOF'
+result: all
+base: main
+changed: 1 files
+why: unmapped file: n?l
+note: no commits ahead of main; only uncommitted and untracked files count
+module: lib (all)
+module: other (all)
+test: t lib
+test: t other
+EOF
+  rm $'n\nl'; printf x > 'lib/$(touch pwned)'; printf x > 'lib/a]b'; printf x > 'lib/@'; printf x > $'lib/\xff'
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 4 files
+note: no commits ahead of main; only uncommitted and untracked files count
+module: lib (changed)
+test: t lib
+EOF
+  [[ ! -e pwned ]] || fail "a file name was executed"
+}
+test_aff_all_map_changed() {
+  aff_one; echo '# edit' >> strawhats.modules; aff_put stray; aff_commit
+  CHANGED="2 files" aff_all main "the map itself changed or is not committed"
+}
+test_aff_all_map_untracked() {
+  aff_one; git rm -q --cached strawhats.modules; git commit -q -m untrack; git branch -q -f main HEAD
+  CHANGED="1 files" aff_all main "the map itself changed or is not committed" "note: no commits ahead of main; only uncommitted and untracked files count"
+  echo strawhats.modules >> .git/info/exclude
+  CHANGED="0 files" aff_all main "the map itself changed or is not committed" "warn: [other] path matches nothing: strawhats.modules (a folder needs a trailing /)
+note: no commits ahead of main; only uncommitted and untracked files count"
+}
+test_aff_all_no_base_main() {
+  aff_one; git switch -q main; aff_all none "no base branch found (pass --base <ref>)"
+  aff_put lib/a
+  aff 0 --base HEAD <<'EOF'
+result: affected
+base: HEAD
+changed: 1 files
+note: no commits ahead of HEAD; only uncommitted and untracked files count
+module: lib (changed)
+test: t lib
+EOF
+}
+test_aff_all_no_base_master_with_leftover_main() {
+  aff_one; git switch -q -c master; git branch -q -f main HEAD; git switch -q main; aff_put lib/a; aff_commit; git switch -q master
+  aff_all none "no base branch found (pass --base <ref>)"
+}
+test_aff_all_no_base_both() {
+  aff_one; git branch -q master main; aff_put lib/a; aff_commit
+  aff_all none "no base branch found (pass --base <ref>)"
+}
+test_aff_all_no_commits() {
+  R="$(mktemp -d "$TMP/aff.XXXXXX")"; cd "$R" || exit 1; git init -q -b main
+  printf '[lib]\npaths: lib/\ntests: t lib\n[other]\npaths: other/\ntests: t other\n' > strawhats.modules
+  aff_all none "no commits yet"
+}
+test_aff_all_no_common_ancestor() {
+  aff_one; git switch -q --orphan lone; git checkout -q main -- .; git commit -q -m lone
+  aff_all main "no common ancestor with main"
+}
+
+# aff_bad <map text> <why line...>: a broken map prints only the why lines and the note
+aff_bad() {
+  printf '%b' "$1" > strawhats.modules; shift
+  local want="result: all" w; for w in "$@"; do want+=$'\n'"why: $w"; done
+  want+=$'\n'"note: no usable module list; run the project's full test suite"
+  aff 3 <<< "$want"
+}
+test_aff_broken_missing() {
+  aff_one; rm strawhats.modules
+  local want="result: all
+why: no strawhats.modules at the repository root
+note: no usable module list; run the project's full test suite"
+  aff 3 <<< "$want"
+  mkdir strawhats.modules; aff 3 <<< "$want"
+  rmdir strawhats.modules; printf '[a]\npaths: a\ntests: t\n' > strawhats.modules; chmod 000 strawhats.modules
+  [[ -r strawhats.modules ]] || aff 3 <<< "$want"   # root can read anything
+}
+test_aff_broken_kinds() {
+  aff_one
+  local ok='[a]\npaths: lib/\ntests: t\n' B="broken map:"
+  aff_bad "${ok}what is this\n" "$B line 4: malformed line"
+  aff_bad "${ok}[bad name]\nbogus: 1\n" "$B line 4: malformed line"
+  aff_bad "${ok}color: red\n" "$B line 4: unknown key: color"
+  aff_bad "paths: x\n${ok}" "$B line 1: key before the first module"
+  aff_bad "${ok}paths:\n" "$B line 4: empty value for paths"
+  aff_bad "${ok}uses:  \n" "$B line 4: empty value for uses"
+  aff_bad "[a]\npaths: x\ntests:\n" "$B line 3: empty value for tests"
+  aff_bad "${ok}[a]\npaths: y\n" "$B line 4: duplicate module: a"
+  aff_bad "[a]\ntests: t\n" "$B line 1: module a has no paths"
+  aff_bad "[a]\npaths: x\n" "$B line 1: module a has no tests"
+  aff_bad "${ok}tests: none\n" "$B line 4: tests: none beside another tests line"
+  aff_bad "[a]\npaths: x\ntests: none\ntests: t\ntests: u\n" "$B line 4: tests: none beside another tests line"
+  aff_bad "${ok}uses: a ghost\n" "$B line 4: unknown module in uses: ghost"
+  aff_bad "${ok}uses: @ *\n" "$B line 4: unknown module in uses: @" "$B line 4: unknown module in uses: *"   # not "all keys"
+  aff_bad "" "$B no modules"
+  aff_bad "# only a comment\n\n" "$B no modules"
+  aff_bad "${ok}  # indented comment\npaths: z # not a comment\n#\nuses : a\n" "$B line 7: unknown key: uses "
+}
+test_aff_broken_two_problems_in_line_order() {
+  aff_one
+  aff_bad '[a]\nuses: ghost\nnonsense\n' "broken map: line 1: module a has no paths" "broken map: line 1: module a has no tests" \
+    "broken map: line 2: unknown module in uses: ghost" "broken map: line 3: malformed line"
+}
+
+test_aff_paths_star_stops_at_slash() {
+  aff_repo README.md <<'EOF'
+[docs]
+paths: *.md
+tests: t docs
+[meta]
+paths: strawhats.modules
+tests: t meta
+EOF
+  aff_put src/prompts/system.md
+  aff 0 <<'EOF'
+result: all
+base: main
+changed: 1 files
+why: unmapped file: src/prompts/system.md
+note: no commits ahead of main; only uncommitted and untracked files count
+module: docs (all)
+module: meta (all)
+test: t docs
+test: t meta
+EOF
+}
+test_aff_paths_kinds() {
+  local files=(pkg-one/deep/er/f "my docs/a b.md" 'app/[id]/page' 'app/(group)/page' 'q?/f' 'a+b.{c}^$|/f' cfg/top shared/s)
+  printf '%s\n' '[dirs]' 'paths: pkg*/' 'tests: t dirs' '[space]' 'paths:   my docs/a b.md  ' 'tests: sh -c "a: b" # kept' \
+    '[lit]' 'paths: app/[id]/page' 'paths: app/(group)/page' 'paths: q?/f' 'paths: a+b.{c}^$|/f' 'tests: t lit' \
+    '[cfg]' 'paths: cfg/*' 'paths: shared/' 'tests: t cfg' '[share]' 'paths: shared/s' 'paths: strawhats.modules' 'tests: none' \
+    > "$TMP/aff.map"
+  aff_repo "${files[@]}" < "$TMP/aff.map"
+  local f; for f in "${files[@]}"; do aff_put "$f"; done
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 8 files
+note: no commits ahead of main; only uncommitted and untracked files count
+module: dirs (changed)
+module: space (changed)
+module: lit (changed)
+module: cfg (changed)
+module: share (changed)
+no-tests: share
+test: t dirs
+test: sh -c "a: b" # kept
+test: t lit
+test: t cfg
+EOF
+  git checkout -q .; aff_put cfg/sub/deeper     # cfg/* is only the files directly in cfg
+  aff 0 <<'EOF'
+result: all
+base: main
+changed: 1 files
+why: unmapped file: cfg/sub/deeper
+note: no commits ahead of main; only uncommitted and untracked files count
+module: dirs (all)
+module: space (all)
+module: lit (all)
+module: cfg (all)
+module: share (all)
+no-tests: share
+test: t dirs
+test: sh -c "a: b" # kept
+test: t lit
+test: t cfg
+EOF
+}
+test_aff_paths_crlf_and_no_last_newline() {
+  printf '[lib]\r\n paths: lib/ \r\ntests: t lib\r\n\r\n[m]\r\npaths: strawhats.modules\r\ntests: t m' > "$TMP/aff.map"
+  aff_repo lib/a < "$TMP/aff.map"; aff_put lib/a; aff_commit; aff_lib_due 1
+}
+test_aff_paths_dead() {
+  aff_repo lib/a old/f app/x <<'EOF'
+[lib]
+paths: lib/
+tests: t lib
+[old]
+paths: old
+tests: none
+[app]
+paths: app/
+tests: t app
+uses: old
+[m]
+paths: strawhats.modules
+paths: old/f
+tests: t m
+EOF
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 0 files
+warn: [old] path matches nothing: old (a folder needs a trailing /)
+note: no commits ahead of main; only uncommitted and untracked files count
+module: old (dead path)
+module: app (uses old)
+no-tests: old
+test: t app
+EOF
+}
+test_aff_paths_dead_loses_to_changed_and_deleted_is_not_dead() {
+  aff_repo lib/a gone <<'EOF'
+[lib]
+paths: lib/
+paths: typo/
+tests: t lib
+[g]
+paths: gone
+tests: t g
+EOF
+  git rm -q gone; aff_commit; aff_put lib/a
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 2 files
+warn: [lib] path matches nothing: typo/ (a folder needs a trailing /)
+module: lib (changed)
+module: g (changed)
+test: t lib
+test: t g
+EOF
+}
+
+test_aff_base_run_base() {
+  aff_one; git branch -q trunk; git branch -q crew trunk; git switch -q crew; aff_put lib/a; aff_commit
+  mkdir .strawhats; echo trunk > .strawhats/BASE; echo crew > .strawhats/BRANCH; echo '/.strawhats/' >> .git/info/exclude
+  git branch -q -D main
+  local want="result: affected
+base: trunk
+changed: 1 files
+module: lib (changed)
+test: t lib"
+  aff 0 <<< "$want"
+  git switch -q -c crew--dev; aff 0 <<< "$want"
+  git switch -q -c unrelated; aff_all none "no base branch found (pass --base <ref>)"
+}
+test_aff_base_origin() {
+  aff_one; aff_put lib/a; aff_commit; git update-ref refs/remotes/origin/main main
+  git remote add origin https://example.invalid/w.git; git branch -q master main; aff_put other/x; aff_commit
+  local want="result: affected
+base: origin/main
+changed: 2 files
+module: lib (changed)
+module: other (changed)
+test: t lib
+test: t other"
+  aff 0 <<< "$want"
+  git switch -q main; git merge -q feat; aff 0 <<< "$want"        # on main: origin/main
+  git switch -q feat; git update-ref refs/remotes/origin/master main
+  aff_all none "no base branch found (pass --base <ref>)"          # both on origin: never fall back to local
+  git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main; aff 0 <<< "$want"
+  git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/nope
+  aff_all none "no base branch found (pass --base <ref>)"
+}
+test_aff_base_master_flag_detached_ambiguous() {
+  aff_one; git branch -q -m main master; aff_put lib/a; aff_commit
+  git tag master HEAD                                              # a tag of the same name must not win
+  local want="result: affected
+base: master
+changed: 1 files
+module: lib (changed)
+test: t lib"
+  aff 0 <<< "$want"
+  git checkout -q --detach; aff 0 <<< "$want"
+  git tag -d master >/dev/null
+  aff 0 --base HEAD <<'EOF'
+result: none
+base: HEAD
+changed: 0 files
+note: no commits ahead of HEAD; only uncommitted and untracked files count
+EOF
+  git checkout -q master
+  aff 0 --base 'feat~1' <<'EOF'
+result: none
+base: feat~1
+changed: 0 files
+note: no commits ahead of feat~1; only uncommitted and untracked files count
+EOF
+}
+test_aff_base_subfolder_and_linked_worktree() {
+  aff_one; aff_put lib/a; aff_commit
+  cd lib || exit 1; aff_lib_due 1
+  git worktree add -q "$R.wt" -b side main; cd "$R.wt" || exit 1
+  printf '[only]\npaths: *\npaths: */\ntests: t only\n' > strawhats.modules; aff_commit; aff_put fresh
+  aff 0 <<'EOF'
+result: all
+base: main
+changed: 2 files
+why: the map itself changed or is not committed
+module: only (all)
+test: t only
+EOF
+}
+
+test_aff_output_usage_and_bad_base() {
+  aff_one
+  local u="usage: strawhats affected [--base B]"
+  aff_err "$u" extra; aff_err "$u" --nope; aff_err "$u" --base; aff_err "$u" --base ''; aff_err "$u" --base -x
+  aff_err "$u" --base=main; aff_err "$u" --base main --base main
+  aff_err "base not found: nope" --base nope
+  aff_err "base not found: HEAD:lib" --base HEAD:lib
+  cd "$R/.git" || exit 1; aff_err "not inside a git work tree"
+  git clone -q --bare "$R" "$R.bare"; cd "$R.bare" || exit 1; aff_err "not inside a git work tree"
+  mkdir "$R.plain"; cd "$R.plain" || exit 1; GIT_CEILING_DIRECTORIES="$TMP" aff_err "not inside a git work tree"
+}
+test_aff_output_none_and_help() {
+  aff_one; aff 0 <<'EOF'
+result: none
+base: main
+changed: 0 files
+note: no commits ahead of main; only uncommitted and untracked files count
+EOF
+  run "$SH" --help; assert_has "strawhats affected [--base B]"
+}
+# a git that fails one chosen call: the FAIL_N-th call whose subcommand and arguments match FAIL_MATCH
+aff_stub() {
+  mkdir -p "$TMP/affstub"; REAL_GIT="$(command -v git)"; export REAL_GIT
+  cat > "$TMP/affstub/git" <<'EOF'
+#!/usr/bin/env bash
+all="$*"; [[ "${1:-}" == -C ]] && all="${*:3}"
+if [[ "$all" == $FAIL_MATCH ]]; then
+  echo . >> "$FAIL_LOG"
+  (( $(wc -l < "$FAIL_LOG") != FAIL_N )) || { echo "stub: boom" >&2; exit 128; }
+fi
+exec "$REAL_GIT" "$@"
+EOF
+  chmod +x "$TMP/affstub/git"
+}
+aff_failing() {   # <match> <n> <stderr text>
+  : > "$TMP/aff.log"
+  PATH="$TMP/affstub:$PATH" FAIL_MATCH="$1" FAIL_N="$2" FAIL_LOG="$TMP/aff.log" aff_err "$3"
+  [[ "$(wc -l < "$TMP/aff.log")" -ge "$2" ]] || fail "the stub never failed call $2 of '$1'"
+}
+test_aff_output_each_git_failure() {
+  aff_one; aff_put lib/a; aff_commit; aff_put lib/new; aff_stub
+  aff_failing 'diff *' 1 "git failed: git diff"
+  aff_failing 'diff *' 2 "git failed: git diff"
+  aff_failing 'diff *' 3 "git failed: git diff"
+  aff_failing 'ls-files *--others*' 1 "git failed: git ls-files"
+  aff_failing 'merge-base *' 1 "git failed: git merge-base"
+  # and every other call, one at a time
+  : > "$TMP/aff.log"
+  PATH="$TMP/affstub:$PATH" FAIL_MATCH='*' FAIL_N=0 FAIL_LOG="$TMP/aff.log" "$SH" affected >/dev/null || fail "stub run failed"
+  local n total; total="$(wc -l < "$TMP/aff.log")"; (( total >= 10 )) || fail "only $total git calls seen"
+  aff_failing '*' 1 "not inside a git work tree"
+  for (( n = 2; n <= total; n++ )); do aff_failing '*' "$n" "git failed: git "; done
+}
+
+# two merge bases: feat keeps its own side of main's commit, main takes feat's
+aff_criss() {   # <main commit date> <feat commit date>
+  aff_one; git switch -q main; aff_put lib/a; git add -A; GIT_COMMITTER_DATE="$1" git commit -q -m x
+  local x y; x="$(git rev-parse HEAD)"
+  git switch -q feat; aff_put other/x; git add -A; GIT_COMMITTER_DATE="$2" git commit -q -m y; y="$(git rev-parse HEAD)"
+  git merge -q -s ours -m ours "$x"; git switch -q main; git merge -q -m theirs "$y"; git switch -q feat
+  [[ "$(git merge-base --all main feat | wc -l)" == 2 ]] || fail "fixture: not two merge bases"
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 2 files
+module: lib (changed)
+module: other (changed)
+test: t lib
+test: t other
+EOF
+}
+test_aff_changes_criss_cross_feat_newer() { aff_criss "2020-01-01T00:00:00Z" "2021-01-01T00:00:00Z"; }
+test_aff_changes_criss_cross_main_newer() { aff_criss "2021-01-01T00:00:00Z" "2020-01-01T00:00:00Z"; }
+test_aff_changes_base_moved_ahead() {
+  aff_one; git switch -q main; aff_put lib/a; aff_commit; git switch -q feat; aff_put other/x; aff_commit
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 1 files
+module: other (changed)
+test: t other
+EOF
+}
+test_aff_changes_committed_then_undone_in_index_and_tree() {
+  aff_one; aff_put lib/a; aff_commit; git checkout -q main -- lib/a; aff_lib_due 1
+}
+test_aff_changes_submodule_ignore_config() {
+  aff_one; git init -q lib/sub; git -C lib/sub commit -q --allow-empty -m one
+  git add lib/sub 2>/dev/null; git commit -q -m sub; git branch -q -f main HEAD
+  git -C lib/sub commit -q --allow-empty -m two; git config diff.ignoreSubmodules all
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 1 files
+note: no commits ahead of main; only uncommitted and untracked files count
+module: lib (changed)
+test: t lib
+EOF
+}
+test_aff_all_map_symlink() {
+  aff_repo lib/a other/x <<'EOF'
+[lib]
+paths: lib/
+tests: t lib
+[other]
+paths: other/
+paths: cfg/
+paths: strawhats.modules
+tests: t other
+EOF
+  mkdir cfg; mv strawhats.modules cfg/map; ln -s cfg/map strawhats.modules; aff_commit; git branch -q -f main HEAD
+  aff_put lib/a; aff_commit
+  CHANGED="1 files" aff_all main "the map itself changed or is not committed"
+}
+test_aff_base_missing_commit_object() {
+  aff_one; aff_put lib/a; aff_commit; git branch -q -f main HEAD
+  mkdir -p .git/refs/remotes/origin; printf '%040d\n' 1 > .git/refs/remotes/origin/main
+  aff_err "git failed: git cat-file"
+}
+test_aff_base_master_without_origin() {
+  aff_one; git branch -q -m main master; git switch -q master
+  aff_all none "no base branch found (pass --base <ref>)"
+}
+# a run whose BASE is $1, on branch crew with one commit, and no main to fall back to
+aff_run() {
+  aff_one; git branch -q trunk; git switch -q -c crew; aff_put lib/a; aff_commit; git branch -q -D main
+  mkdir .strawhats; echo "$1" > .strawhats/BASE; echo crew > .strawhats/BRANCH; echo '/.strawhats/' >> .git/info/exclude
+}
+aff_run_due() {   # <base as printed>
+  aff 0 <<EOF
+result: affected
+base: $1
+changed: 1 files
+module: lib (changed)
+test: t lib
+EOF
+}
+test_aff_base_run_base_origin_first() {
+  aff_run trunk; git update-ref refs/remotes/origin/trunk trunk
+  git branch -q -f trunk HEAD                                  # the local one would give "none"
+  aff_run_due origin/trunk
+}
+test_aff_base_run_base_plain_ref() { aff_run v1; git tag v1 trunk; aff_run_due v1; }
+test_aff_base_run_base_only_own_branches() {
+  aff_run trunk; git switch -q -c crewx
+  aff_all none "no base branch found (pass --base <ref>)"
+}
+test_aff_base_run_base_from_linked_worktree() {
+  aff_run trunk; git worktree add -q "$R.wt" -b crew--dev; cd "$R.wt" || exit 1
+  aff_run_due trunk
+}
+test_aff_uses_repeated_key() {
+  aff_repo a/x b/x c/x <<'EOF'
+[a]
+paths: a/
+tests: t a
+uses: b
+uses: c
+[b]
+paths: b/
+tests: t b
+[c]
+paths: c/
+paths: strawhats.modules
+tests: t c
+EOF
+  aff_put b/x; aff_commit
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 1 files
+module: a (uses b)
+module: b (changed)
+test: t a
+test: t b
+EOF
+}
+test_aff_paths_dot_and_backslash_are_literal() {
+  aff_repo 'a.c' 'w\x' abc <<'EOF'
+[lit]
+paths: a.c
+paths: w\x
+tests: t lit
+[meta]
+paths: strawhats.modules
+paths: abc
+tests: t meta
+EOF
+  aff_put 'a.c'; aff_put 'w\x'
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 2 files
+note: no commits ahead of main; only uncommitted and untracked files count
+module: lit (changed)
+test: t lit
+EOF
+  git checkout -q .; aff_put abc
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 1 files
+note: no commits ahead of main; only uncommitted and untracked files count
+module: meta (changed)
+test: t meta
+EOF
+}
+test_aff_all_exactly_ten_unmapped() {
+  aff_one; local i want="result: all
+base: main
+changed: 10 files"
+  for i in 01 02 03 04 05 06 07 08 09 10; do aff_put "u$i"; want+=$'\n'"why: unmapped file: u$i"; done
+  want+="
+note: no commits ahead of main; only uncommitted and untracked files count
+module: lib (all)
+module: other (all)
+test: t lib
+test: t other"
+  aff 0 <<< "$want"
+}
+test_aff_output_unreadable_untracked_folder() {
+  (( $(id -u) )) || return 0                                   # root can read anything
+  aff_one; aff_put lib/locked/f; chmod 000 lib/locked; trap 'chmod 755 "$R/lib/locked"' EXIT
+  aff_err "git failed: git ls-files"
+}
+test_aff_output_no_temp_files_left() {
+  aff_one; aff_put lib/a; aff_commit; aff_stub
+  mkdir "$R.tmp"
+  TMPDIR="$R.tmp" "$SH" affected >/dev/null || fail "run failed"
+  [[ -z "$(ls -A "$R.tmp")" ]] || fail "temp file left after success"
+  TMPDIR="$R.tmp" aff_failing 'diff *' 2 "git failed: git diff"
+  [[ -z "$(ls -A "$R.tmp")" ]] || fail "temp file left after a git failure"
+}
+
+# run files that select base $2 for branch $1, ignored by git unless a test force-adds them
+aff_state() { mkdir -p .strawhats; printf '%s' "$1" > .strawhats/BRANCH; printf '%s' "$2" > .strawhats/BASE; echo '/.strawhats/' >> .git/info/exclude; }
+aff_lib_on_main() {
+  aff 0 "$@" <<'EOF'
+result: affected
+base: main
+changed: 1 files
+module: lib (changed)
+test: t lib
+EOF
+}
+test_aff_base_run_files_tracked_by_git() {
+  aff_one; aff_put lib/a; aff_state feat @; git add -f .strawhats; aff_commit
+  aff 0 <<'EOF'
+result: all
+base: main
+changed: 3 files
+why: unmapped file: .strawhats/BASE
+why: unmapped file: .strawhats/BRANCH
+module: lib (all)
+module: other (all)
+test: t lib
+test: t other
+EOF
+}
+test_aff_base_run_files_tracked_in_other_case() {
+  aff_one; git switch -q main; aff_put .StrawHats/note; aff_commit; git switch -q -C feat
+  aff_put lib/a; aff_commit; aff_state feat @
+  aff_lib_on_main
+}
+test_aff_base_run_files_tracked_check_fails() {
+  aff_one; aff_state feat main; aff_stub
+  aff_failing '*ls-files *icase*' 1 "git failed: git "
+}
+test_aff_base_run_empty_branch_file_detached() {
+  aff_one; aff_put lib/a; aff_commit; git checkout -q --detach; aff_state "" HEAD
+  aff_lib_on_main
+}
+test_aff_base_run_empty_base_file() {
+  aff_one; aff_put lib/a; aff_commit; aff_state feat ""
+  aff_lib_on_main
+}
+test_aff_broken_double_star() {
+  aff_repo src/a <<'EOF'
+[api]
+paths: src/**/*.ts
+tests: t api
+EOF
+  aff 3 <<'EOF'
+result: all
+why: broken map: line 2: ** is not supported; end a folder with /
+note: no usable module list; run the project's full test suite
+EOF
+}
+aff_damaged_ref() {   # <ref file content>
+  aff_one; git switch -q main; aff_put lib/a; aff_commit; git switch -q -C feat
+  mkdir -p .git/refs/remotes/origin; printf '%s' "$1" > .git/refs/remotes/origin/main
+  aff_err "git failed: git rev-parse"
+}
+test_aff_base_empty_ref_file() { aff_damaged_ref ""; }
+test_aff_base_garbage_ref_file() { aff_damaged_ref "garbage"; }
+test_aff_base_empty_run_base_ref_file() {
+  aff_one; aff_state feat trunk; : > .git/refs/heads/trunk
+  aff_err "git failed: git rev-parse"
+}
+test_aff_base_missing_refs_stay_quiet() {
+  aff_one; aff_put lib/a; aff_commit; aff_state feat nosuch
+  git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/gone
+  aff_lib_on_main
+  [[ -z "$ERR" ]] || fail "stderr: $ERR"
+}
+test_aff_base_branch_called_none() {
+  aff_one; git branch -q none main; aff_put lib/a; aff_commit
+  aff 0 --base none <<'EOF'
+result: affected
+base: none
+changed: 1 files
+module: lib (changed)
+test: t lib
+EOF
 }
 
 run_tests "${1:-}"
