@@ -166,12 +166,53 @@ test_souls_parallel() {
   need souls/luffy.md "idle dev" "opus" "step 4.3"
   need playbooks/feature.md "independent"
 }
+test_push_check() {
+  local go=skills/go/SKILL.md s n m
+  s="$(section "$go" '^## 1[.]')"
+  need "$s" "before any spawn (PR runs only)" '`--local`, the agreed terms say local' "the user chooses local at this check" \
+    'a headless run gets `no`' '`0` (yes): continue.' '`3` (no), interactive: run `strawhats state waiting' \
+    '`3` (no), headless: do not ask. It is now a local finish' "printed line or error, and continue" "DECISION (Luffy): local finish" 'Skip the check on a local finish and for `review` tasks' \
+    "strawhats can-push" "never switch gh accounts" 'strawhats state waiting' "fix access or switch the gh account" \
+    "or finish locally" "headless: do not ask" "anything else (unknown"
+  s="$(section "$go" '^## 8a[.]')"
+  need "$s" 'On a local finish (section 1, step 5: go by the DECISION logged in DISCUSSION.md, and honour a later request from the user to finish locally), run `strawhats state done-local` and never `strawhats pr`' \
+    'push or PR creation is refused or fails, run `strawhats state done-local` and remember why, and whether the push worked'
+  need "$(section "$go" '^## 10[.]')" "done-local with the branch name and why (if the push worked but PR creation failed, say the branch is on origin)"
+  lacks "$s" "Unless \`--local\` was given"
+  s="$(section user-skills/strawhats/SKILL.md '^## 3[.]')"
+  need "$s" "strawhats can-push" "before showing the terms" "(skip local finishes)" \
+    "A folder that isn't a git repo, or has no \`origin\` remote, has nothing to open a PR against: skip the check, propose a local finish" \
+    'exit `0`: carry on' 'exit `3` (no): show the printed line' "(the terms then say local)" "mention it in one line and carry on" \
+    "If the re-check still says no, or the answer is neither choice, ask again; do not show PR terms until it is settled" \
+    "fix access or switch the gh account" "or finish locally" "anything else (unknown)" "Never switch gh accounts"
+  n="$(grep -n -m1 'strawhats can-push' "$s" | cut -d: -f1)"; m="$(grep -n -m1 'Terms of the voyage' "$s" | cut -d: -f1)"
+  [[ -n "$n" && -n "$m" ]] && (( n < m )) || fail "the kickoff must run can-push before the terms"
+}
+test_chat_commands() {
+  local k=user-skills/strawhats/SKILL.md s n m
+  s="$(section "$k" '^## Chat commands')"
+  need "$s" "ignoring case and surrounding spaces, are exactly" 'If `strawhats` is not found, say to run `install.sh`' 'exactly `board`, `status`, `doctor` or `active`' 'Run `strawhats <word>` once, with the lower-case word' \
+    "errors too, and stop" "no greeting, no kickoff" 'exit 0 as "a run is active"' 'exit 1 as "no active run"' \
+    'for `board --watch` (any case), run nothing and say to run it in a terminal, because it never ends' \
+    'Anything else, including nothing, is a kickoff, e.g. "status page for my app"'
+  n="$(grep -n -m1 '^## Chat commands' "$k" | cut -d: -f1)"; m="$(grep -n -m1 '^## 0[.]' "$k" | cut -d: -f1)"
+  [[ -n "$n" && -n "$m" ]] && (( n < m )) || fail "$k: chat commands must come before step 0"
+  need "$k" 'argument-hint: "[--local] [rough idea] | board | status | doctor | active"'
+}
+test_doc_chat_and_push() {
+  need README.md "strawhats can-push" '`yes:`' '`no:`' '`unknown:`' "/strawhats board" "/strawhats status" \
+    "/strawhats doctor" "/strawhats active" "After updating to 0.7.0"
+  local s; s="$(section CHANGELOG.md '^## 0[.]7[.]0')"
+  need "$s" "strawhats can-push" "/strawhats board" 're-run `install.sh`'
+}
 test_doc_version() {
   local v old new
   v="$(python3 -c 'import json; print(json.load(open(".claude-plugin/plugin.json"))["version"])')"
-  [[ "$(printf '0.6.0\n%s\n' "$v" | sort -V | head -n 1)" == 0.6.0 ]] || fail "plugin version $v is older than 0.6.0"
+  [[ "$(printf '0.7.0\n%s\n' "$v" | sort -V | head -n 1)" == 0.7.0 ]] || fail "plugin version $v is older than 0.7.0"
   new="$(grep -n -m1 '^## 0\.6\.0' CHANGELOG.md | cut -d: -f1)"; old="$(grep -n -m1 '^## 0\.5\.0' CHANGELOG.md | cut -d: -f1)"
   [[ -n "$new" && -n "$old" ]] && (( new < old )) || fail "CHANGELOG.md needs '## 0.6.0' above '## 0.5.0'"
+  new="$(grep -n -m1 '^## 0\.7\.0' CHANGELOG.md | cut -d: -f1)"; old="$(grep -n -m1 '^## 0\.6\.0' CHANGELOG.md | cut -d: -f1)"
+  [[ -n "$new" && -n "$old" ]] && (( new < old )) || fail "CHANGELOG.md needs '## 0.7.0' above '## 0.6.0'"
 }
 
 run_tests "${1:-}"

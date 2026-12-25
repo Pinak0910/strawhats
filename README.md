@@ -35,7 +35,7 @@ git clone <your-strawhats-repo-url> ~/strawhats
 strawhats doctor
 ```
 
-After pulling crew updates, re-run `install.sh`; otherwise the plugin cache (hooks, agents, skills) stays old. `strawhats doctor` compares only the hooks, so it can say ok while agents and skills are stale. After updating to 0.6.0, start a new session and confirm `~/.claude/plugins/installed_plugins.json` shows 0.6.0.
+After pulling crew updates, re-run `install.sh`; otherwise the plugin cache (hooks, agents, skills) stays old. `strawhats doctor` compares only the hooks, so it can say ok while agents and skills are stale. After updating to 0.7.0, start a new session and confirm `~/.claude/plugins/installed_plugins.json` shows 0.7.0.
 
 `install.sh` does four things:
 - records the clone as the crew home
@@ -55,6 +55,18 @@ It is safe to re-run.
 | From any terminal (headless) | `strawhats go "<requirement>"` |
 | Check a run | `strawhats status` |
 | Watch progress (no model tokens) | `strawhats board` (or `strawhats board --watch`) |
+
+In chat, `/strawhats board`, `/strawhats status`, `/strawhats doctor` and `/strawhats active` run that command and show its output, with no kickoff. Longer text is a kickoff. `board --watch` is for a terminal only.
+
+Before any crew member is spawned on a PR run, the crew runs `strawhats can-push` (read-only, never switches gh accounts):
+
+| Result | Exit | What happens |
+|---|---|---|
+| `yes:` | 0 | The run continues |
+| `no:` | 3 | You are asked to fix access or finish locally; a headless run finishes locally |
+| `unknown:` | 4 | You are told in one line and the run continues |
+
+A `yes:` is no guarantee (branch rules can still refuse a push); the run then finishes locally. Only the first push URL is checked.
 
 Always quote the headless requirement: `strawhats "<requirement>"`.
 
