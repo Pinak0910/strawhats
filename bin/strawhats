@@ -571,10 +571,15 @@ aff_maybe() {   # git calls where exit 1 means "no": output in AFF_OUT, returns 
   (( rc <= 1 )) || aff_fail "$@"
   return "$rc"
 }
-aff_has() { aff_maybe rev-parse -q --verify "$1^{commit}"; }
+# a ref that names a missing commit is a broken repository, not "no such ref"
+aff_has() { aff_maybe rev-parse -q --verify "$1" && aff_git cat-file -e "$1^{commit}"; }
 aff_list() {   # <git args>: its NUL-separated paths -> AFF_LIST. A temp file, so that a failure cannot read as "none"
-  git -C "$AFF_TOP" "$@" > "$AFF_TMP" || aff_fail "$@"
-  local f; AFF_LIST=()
+  local f err rc=0
+  err="$(git -C "$AFF_TOP" "$@" 2>&1 >"$AFF_TMP")" || rc=$?
+  [[ -z "$err" ]] || printf '%s\n' "$err" >&2
+  # ls-files only warns about a folder it cannot read, and exits 0: any warning there means files are missing
+  (( ! rc )) && [[ -z "$err" || "$1" != ls-files ]] || aff_fail "$@"
+  AFF_LIST=()
   while IFS= read -r -d '' f; do AFF_LIST+=("$f"); done < "$AFF_TMP"
 }
 
@@ -634,23 +639,15 @@ aff_err_at() { M_ERR[$1]+="why: broken map: line $1: $2"$'\n'; }
 
 # aff_regex <path pattern>: the anchored regex for it. '*' stops at '/', a trailing '/' leaves the end open
 aff_regex() {
-  local p="$1" re="^" i c
-  for (( i = 0; i < ${#p}; i++ )); do
-    c="${p:i:1}"
-    case "$c" in
-      '*') re+='[^/]*';;
-      '.'|'['|'('|')'|'{'|'^'|'$'|'+'|'?'|'|'|'\') re+="\\$c";;
-      *) re+="$c";;
-    esac
-  done
-  [[ "$p" == */ ]] || re+='$'
+  local re; re="^$(LC_ALL=C sed 's/[[\\.(){^$+?|]/\\&/g; s/\*/[^\/]*/g' <<< "$1")"
+  [[ "$1" == */ ]] || re+='$'
   printf '%s' "$re"
 }
 
-# aff_base: fills AFF_BASE (as printed, "none" if there is none) and AFF_REV (what git is given)
+# aff_base: fills AFF_REV, the ref to compare with (empty if there is none)
 aff_base() {
   local common sd cur="" run ref b
-  AFF_BASE=none; AFF_REV=""
+  AFF_REV=""
   common="$(aff_git rev-parse --path-format=absolute --git-common-dir)"; sd="$(dirname "$common")/.strawhats"
   if aff_maybe symbolic-ref -q HEAD; then cur="${AFF_OUT#refs/heads/}"; fi     # stays empty when detached
   if [[ -f "$sd/BASE" && -f "$sd/BRANCH" ]]; then
@@ -658,24 +655,22 @@ aff_base() {
     if [[ "$cur" == "$run" || "$cur" == "$run--"* ]]; then
       b="$(cat "$sd/BASE")"
       for ref in "refs/remotes/origin/$b" "refs/heads/$b" "$b"; do
-        if aff_has "$ref"; then AFF_REV="$ref"; AFF_BASE="${ref#refs/remotes/}"; AFF_BASE="${AFF_BASE#refs/heads/}"; return 0; fi
+        if aff_has "$ref"; then AFF_REV="$ref"; return 0; fi
       done
     fi
   fi
   if [[ "$cur" == main || "$cur" == master ]]; then
-    if aff_has "refs/remotes/origin/$cur"; then AFF_BASE="origin/$cur"; AFF_REV="refs/remotes/origin/$cur"; fi
+    if aff_has "refs/remotes/origin/$cur"; then AFF_REV="refs/remotes/origin/$cur"; fi
     return 0
   fi
   ref=""; if aff_maybe symbolic-ref -q refs/remotes/origin/HEAD; then ref="$AFF_OUT"; fi
-  if [[ -n "$ref" ]] && aff_has "$ref"; then AFF_REV="$ref"; AFF_BASE="${ref#refs/remotes/}"; return 0; fi
+  if [[ -n "$ref" ]] && aff_has "$ref"; then AFF_REV="$ref"; return 0; fi
   local where
   for where in refs/remotes/origin/ refs/heads/; do
     local found=()
     for b in main master; do if aff_has "$where$b"; then found+=("$where$b"); fi; done
     (( ${#found[@]} )) || continue
-    if (( ${#found[@]} == 1 )); then
-      AFF_REV="${found[0]}"; AFF_BASE="${AFF_REV#refs/remotes/}"; AFF_BASE="${AFF_BASE#refs/heads/}"
-    fi
+    (( ${#found[@]} != 1 )) || AFF_REV="${found[0]}"
     return 0
   done
 }
@@ -704,29 +699,37 @@ cmd_affected() {
   local all=0 changed=unknown mb="" ahead
   if ! aff_has HEAD; then AFF_BASE=none; whys+=("no commits yet")
   else
-    if [[ -n "$given" ]]; then AFF_BASE="$given"; AFF_REV="$given"; else aff_base; fi
+    if [[ -n "$given" ]]; then AFF_BASE="$given"; AFF_REV="$given"      # printed exactly as given
+    else
+      aff_base
+      AFF_BASE="${AFF_REV#refs/remotes/}"; AFF_BASE="${AFF_BASE#refs/heads/}"; AFF_BASE="${AFF_BASE:-none}"
+    fi
     if [[ "$AFF_BASE" == none ]]; then whys+=("no base branch found (pass --base <ref>)")
     else
-      if aff_maybe merge-base "$AFF_REV" HEAD; then mb="$AFF_OUT"; else whys+=("no common ancestor with $AFF_BASE"); fi
+      if aff_maybe merge-base --all "$AFF_REV" HEAD; then mb="$AFF_OUT"; else whys+=("no common ancestor with $AFF_BASE"); fi
     fi
   fi
 
   local -A due=() seen=() claimed=() dead=()
-  local -a files=() universe=() unmapped=() AFF_LIST=()
+  local -a files=() unmapped=() AFF_LIST=()
   local m p f u re hit
   if [[ -n "$mb" ]]; then
     AFF_TMP="$(mktemp)" || die "mktemp failed"; trap 'rm -f "$AFF_TMP"' EXIT
     local -a diff=(diff --name-only -z --no-renames --no-relative --ignore-submodules=none)
     local -a others=(ls-files -z --others --exclude-standard)
-    # three diffs: a staged edit undone only in the working tree would hide in one
-    aff_list "${diff[@]}" "$mb" HEAD --;     files+=(${AFF_LIST[@]+"${AFF_LIST[@]}"})
-    aff_list "${diff[@]}" --cached "$mb" --; files+=(${AFF_LIST[@]+"${AFF_LIST[@]}"})
-    aff_list "${diff[@]}" "$mb" --;          files+=(${AFF_LIST[@]+"${AFF_LIST[@]}"})
-    aff_list "${others[@]}";                 files+=(${AFF_LIST[@]+"${AFF_LIST[@]}"}); universe+=(${AFF_LIST[@]+"${AFF_LIST[@]}"})
-    aff_list ls-files -z;                    universe+=(${AFF_LIST[@]+"${AFF_LIST[@]}"})
+    # three diffs: a staged edit undone only in the working tree would hide in one. They run for every
+    # merge base: after a criss-cross merge one base alone can hide a change
+    local b
+    while IFS= read -r b; do
+      aff_list "${diff[@]}" "$b" HEAD --;     files+=(${AFF_LIST[@]+"${AFF_LIST[@]}"})
+      aff_list "${diff[@]}" --cached "$b" --; files+=(${AFF_LIST[@]+"${AFF_LIST[@]}"})
+      aff_list "${diff[@]}" "$b" --;          files+=(${AFF_LIST[@]+"${AFF_LIST[@]}"})
+    done <<< "$mb"
+    aff_list "${others[@]}";                 files+=(${AFF_LIST[@]+"${AFF_LIST[@]}"})
+    aff_list ls-files -z     # tracked files, for the map and dead-path checks
     local tracked_map=0
     for f in ${AFF_LIST[@]+"${AFF_LIST[@]}"}; do [[ "$f" != strawhats.modules ]] || tracked_map=1; done
-    ahead="$(aff_git rev-list --count "$mb..HEAD")"
+    ahead="$(aff_git rev-list --count "$AFF_REV..HEAD")"
     (( ahead > 0 )) || notes+=("no commits ahead of $AFF_BASE; only uncommitted and untracked files count")
 
     local -a uniq=()
@@ -734,7 +737,6 @@ cmd_affected() {
       [[ -n "${seen["./$f"]:-}" ]] || { seen["./$f"]=1; uniq+=("$f"); }
     done
     changed="${#uniq[@]} files"
-    universe+=(${uniq[@]+"${uniq[@]}"})
 
     for m in "${M_ORDER[@]}"; do
       while IFS= read -r p; do
@@ -743,14 +745,14 @@ cmd_affected() {
           if [[ "$f" =~ $re ]]; then claimed["./$f"]=1; due[$m]=changed; hit=1; fi
         done
         (( ! hit )) || continue
-        for f in ${universe[@]+"${universe[@]}"}; do
+        for f in ${AFF_LIST[@]+"${AFF_LIST[@]}"}; do       # untracked ones are in uniq
           if [[ "$f" =~ $re ]]; then hit=1; break; fi
         done
         (( hit )) || { warns+=("[$m] path matches nothing: $p (a folder needs a trailing /)"); dead[$m]=1; }
       done <<< "${M_PATHS[$m]%$'\n'}"
     done
 
-    if [[ -n "${seen[./strawhats.modules]:-}" ]] || (( ! tracked_map )); then
+    if [[ -n "${seen[./strawhats.modules]:-}" ]] || (( ! tracked_map )) || [[ -L "$map" ]]; then     # a link can change unseen
       whys+=("the map itself changed or is not committed")
     else
       for f in ${uniq[@]+"${uniq[@]}"}; do

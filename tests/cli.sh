@@ -1174,16 +1174,16 @@ test: make b
 EOF
 }
 test_aff_uses_first_due_before_round() {
-  # top lists mid before low: mid is only added in the same round, so the name printed is low
+  # mid comes first and top lists it first: mid joins in the same round, so top must still name low
   aff_repo low/x mid/x top/x <<'EOF'
-[top]
-paths: top/
-tests: t top
-uses: mid low
 [mid]
 paths: mid/
 tests: t mid
 uses: low
+[top]
+paths: top/
+tests: t top
+uses: mid low
 [low]
 paths: low/
 tests: t low
@@ -1194,11 +1194,11 @@ result: affected
 base: main
 changed: 1 files
 note: no commits ahead of main; only uncommitted and untracked files count
-module: top (uses low)
 module: mid (uses low)
+module: top (uses low)
 module: low (changed)
-test: t top
 test: t mid
+test: t top
 test: t low
 EOF
 }
@@ -1675,6 +1675,186 @@ test_aff_output_each_git_failure() {
   local n total; total="$(wc -l < "$TMP/aff.log")"; (( total >= 10 )) || fail "only $total git calls seen"
   aff_failing '*' 1 "not inside a git work tree"
   for (( n = 2; n <= total; n++ )); do aff_failing '*' "$n" "git failed: git "; done
+}
+
+# two merge bases: feat keeps its own side of main's commit, main takes feat's
+aff_criss() {   # <main commit date> <feat commit date>
+  aff_one; git switch -q main; aff_put lib/a; git add -A; GIT_COMMITTER_DATE="$1" git commit -q -m x
+  local x y; x="$(git rev-parse HEAD)"
+  git switch -q feat; aff_put other/x; git add -A; GIT_COMMITTER_DATE="$2" git commit -q -m y; y="$(git rev-parse HEAD)"
+  git merge -q -s ours -m ours "$x"; git switch -q main; git merge -q -m theirs "$y"; git switch -q feat
+  [[ "$(git merge-base --all main feat | wc -l)" == 2 ]] || fail "fixture: not two merge bases"
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 2 files
+module: lib (changed)
+module: other (changed)
+test: t lib
+test: t other
+EOF
+}
+test_aff_changes_criss_cross_feat_newer() { aff_criss "2020-01-01T00:00:00Z" "2021-01-01T00:00:00Z"; }
+test_aff_changes_criss_cross_main_newer() { aff_criss "2021-01-01T00:00:00Z" "2020-01-01T00:00:00Z"; }
+test_aff_changes_base_moved_ahead() {
+  aff_one; git switch -q main; aff_put lib/a; aff_commit; git switch -q feat; aff_put other/x; aff_commit
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 1 files
+module: other (changed)
+test: t other
+EOF
+}
+test_aff_changes_committed_then_undone_in_index_and_tree() {
+  aff_one; aff_put lib/a; aff_commit; git checkout -q main -- lib/a; aff_lib_due 1
+}
+test_aff_changes_submodule_ignore_config() {
+  aff_one; git init -q lib/sub; git -C lib/sub commit -q --allow-empty -m one
+  git add lib/sub 2>/dev/null; git commit -q -m sub; git branch -q -f main HEAD
+  git -C lib/sub commit -q --allow-empty -m two; git config diff.ignoreSubmodules all
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 1 files
+note: no commits ahead of main; only uncommitted and untracked files count
+module: lib (changed)
+test: t lib
+EOF
+}
+test_aff_all_map_symlink() {
+  aff_repo lib/a other/x <<'EOF'
+[lib]
+paths: lib/
+tests: t lib
+[other]
+paths: other/
+paths: cfg/
+paths: strawhats.modules
+tests: t other
+EOF
+  mkdir cfg; mv strawhats.modules cfg/map; ln -s cfg/map strawhats.modules; aff_commit; git branch -q -f main HEAD
+  aff_put lib/a; aff_commit
+  CHANGED="1 files" aff_all main "the map itself changed or is not committed"
+}
+test_aff_base_missing_commit_object() {
+  aff_one; aff_put lib/a; aff_commit; git branch -q -f main HEAD
+  mkdir -p .git/refs/remotes/origin; printf '%040d\n' 1 > .git/refs/remotes/origin/main
+  aff_err "git failed: git cat-file"
+}
+test_aff_base_master_without_origin() {
+  aff_one; git branch -q -m main master; git switch -q master
+  aff_all none "no base branch found (pass --base <ref>)"
+}
+# a run whose BASE is $1, on branch crew with one commit, and no main to fall back to
+aff_run() {
+  aff_one; git branch -q trunk; git switch -q -c crew; aff_put lib/a; aff_commit; git branch -q -D main
+  mkdir .strawhats; echo "$1" > .strawhats/BASE; echo crew > .strawhats/BRANCH; echo '/.strawhats/' >> .git/info/exclude
+}
+aff_run_due() {   # <base as printed>
+  aff 0 <<EOF
+result: affected
+base: $1
+changed: 1 files
+module: lib (changed)
+test: t lib
+EOF
+}
+test_aff_base_run_base_origin_first() {
+  aff_run trunk; git update-ref refs/remotes/origin/trunk trunk
+  git branch -q -f trunk HEAD                                  # the local one would give "none"
+  aff_run_due origin/trunk
+}
+test_aff_base_run_base_plain_ref() { aff_run v1; git tag v1 trunk; aff_run_due v1; }
+test_aff_base_run_base_only_own_branches() {
+  aff_run trunk; git switch -q -c crewx
+  aff_all none "no base branch found (pass --base <ref>)"
+}
+test_aff_base_run_base_from_linked_worktree() {
+  aff_run trunk; git worktree add -q "$R.wt" -b crew--dev; cd "$R.wt" || exit 1
+  aff_run_due trunk
+}
+test_aff_uses_repeated_key() {
+  aff_repo a/x b/x c/x <<'EOF'
+[a]
+paths: a/
+tests: t a
+uses: b
+uses: c
+[b]
+paths: b/
+tests: t b
+[c]
+paths: c/
+paths: strawhats.modules
+tests: t c
+EOF
+  aff_put b/x; aff_commit
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 1 files
+module: a (uses b)
+module: b (changed)
+test: t a
+test: t b
+EOF
+}
+test_aff_paths_dot_and_backslash_are_literal() {
+  aff_repo 'a.c' 'w\x' abc <<'EOF'
+[lit]
+paths: a.c
+paths: w\x
+tests: t lit
+[meta]
+paths: strawhats.modules
+paths: abc
+tests: t meta
+EOF
+  aff_put 'a.c'; aff_put 'w\x'
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 2 files
+note: no commits ahead of main; only uncommitted and untracked files count
+module: lit (changed)
+test: t lit
+EOF
+  git checkout -q .; aff_put abc
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 1 files
+note: no commits ahead of main; only uncommitted and untracked files count
+module: meta (changed)
+test: t meta
+EOF
+}
+test_aff_all_exactly_ten_unmapped() {
+  aff_one; local i want="result: all
+base: main
+changed: 10 files"
+  for i in 01 02 03 04 05 06 07 08 09 10; do aff_put "u$i"; want+=$'\n'"why: unmapped file: u$i"; done
+  want+="
+note: no commits ahead of main; only uncommitted and untracked files count
+module: lib (all)
+module: other (all)
+test: t lib
+test: t other"
+  aff 0 <<< "$want"
+}
+test_aff_output_unreadable_untracked_folder() {
+  (( $(id -u) )) || return 0                                   # root can read anything
+  aff_one; aff_put lib/locked/f; chmod 000 lib/locked; trap 'chmod 755 "$R/lib/locked"' EXIT
+  aff_err "git failed: git ls-files"
+}
+test_aff_output_no_temp_files_left() {
+  aff_one; aff_put lib/a; aff_commit; aff_stub
+  mkdir "$R.tmp"
+  TMPDIR="$R.tmp" "$SH" affected >/dev/null || fail "run failed"
+  [[ -z "$(ls -A "$R.tmp")" ]] || fail "temp file left after success"
+  TMPDIR="$R.tmp" aff_failing 'diff *' 2 "git failed: git diff"
+  [[ -z "$(ls -A "$R.tmp")" ]] || fail "temp file left after a git failure"
 }
 
 run_tests "${1:-}"
