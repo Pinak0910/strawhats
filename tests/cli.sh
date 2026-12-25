@@ -24,11 +24,11 @@ chmod +x "$TMP/bin/claude" "$TMP/bin/gh"
 export PATH="$TMP/bin:$PATH"
 
 # ---------- fixtures ----------
-# new_repo [slug]: temp git repo on main with a started run; cd into it; sets R, SD, CREW
+# new_repo [slug]: temp git repo on main with a started run; cd into it; sets R, SD, CREW, START_OUT
 new_repo() {
   R="$(mktemp -d "$TMP/repo.XXXXXX")"; cd "$R" || exit 1
   git init -q -b main; echo base > README.md; mkdir -p bin tests; git add -A; git commit -q -m "chore: base"
-  "$SH" start "${1:-demo}" >/dev/null || fail "fixture: start failed"
+  START_OUT="$("$SH" start "${1:-demo}")" || fail "fixture: start failed"
   SD="$R/.strawhats"; CREW="$SD/wt/crew"
 }
 write_plan() {
@@ -43,6 +43,8 @@ Owns: `README.md`
 - docs
 EOF
 }
+# transcript <file> <text...>: one JSON-encoded tool result per text, as a session transcript stores command output
+transcript() { local f="$1" t; shift; for t in "$@"; do jq -nc --arg o "$t" '{type:"user",message:{content:[{type:"tool_result",content:$o}]}}'; done > "$f"; }
 # commit_file <worktree> <path>: add a file and commit
 commit_file() { mkdir -p "$(dirname "$1/$2")"; echo "$RANDOM" > "$1/$2"; git -C "$1" add -A; git -C "$1" commit -q -m "feat: $2"; }
 # backdate <member> <minutes> [event]: shift TASKS.md rows of a member (optionally only one event) into the past
@@ -694,7 +696,7 @@ test_z2_stale_run_stops_blocking_hook_go_and_start() {
 }
 test_z2_stale_run_stops_blocking_stop_guard() {
   new_repo; local tr="$TMP/transcript.jsonl" j
-  echo 'ran: strawhats start demo' > "$tr"
+  transcript "$tr" "$START_OUT"
   j="$(jq -nc --arg c "$R" --arg t "$tr" '{cwd:$c,transcript_path:$t}')"
   OUT="$("$REPO/hooks/stop-guard.sh" <<<"$j" 2>&1)"; RC=$?; assert_rc 2; assert_has "don't stop yet"
   rm -f "$SD/.stop-blocks"; stale_run 7
@@ -702,7 +704,7 @@ test_z2_stale_run_stops_blocking_stop_guard() {
 }
 test_b1_stop_guard_allows_stop_while_member_task_open() {
   new_repo; local tr="$TMP/transcript.jsonl" j
-  echo 'ran: strawhats start demo' > "$tr"
+  transcript "$tr" "$START_OUT"
   j="$(jq -nc --arg c "$R" --arg t "$tr" '{cwd:$c,transcript_path:$t}')"
   "$SH" task start usopp "job" --eta 5m --steps 1 >/dev/null
   OUT="$("$REPO/hooks/stop-guard.sh" <<<"$j" 2>&1)"; RC=$?; assert_rc 0           # a member is mid-task (e.g. a subagent's Stop)
@@ -711,11 +713,42 @@ test_b1_stop_guard_allows_stop_while_member_task_open() {
   rm -f "$SD/.stop-blocks"; "$SH" task start luffy "run" --eta 5m --steps 1 >/dev/null
   OUT="$("$REPO/hooks/stop-guard.sh" <<<"$j" 2>&1)"; RC=$?; assert_rc 2   # Luffy's own open task must not exempt Luffy
 }
+# stop_guard <transcript>: run the Stop hook for this repo; sets OUT, RC
+stop_guard() { OUT="$(jq -nc --arg c "$R" --arg t "$1" '{cwd:$c,transcript_path:$t}' | "$REPO/hooks/stop-guard.sh" 2>&1)"; RC=$?; }
+test_stop_guard_ignores_skill_text_status_and_board() {
+  new_repo; local tr="$TMP/transcript.jsonl" st bd
+  st="$("$SH" status)"; bd="$("$SH" board)"
+  transcript "$tr" "$(cat "$REPO/user-skills/strawhats/SKILL.md")" "$(cat "$REPO/skills/go/SKILL.md")" "$st" "$bd"
+  stop_guard "$tr"; assert_rc 0
+}
+test_stop_guard_blocks_on_this_runs_start_output() {
+  new_repo; local tr="$TMP/transcript.jsonl"
+  transcript "$tr" "$START_OUT"
+  stop_guard "$tr"; assert_rc 2; assert_has "don't stop yet"
+}
+test_stop_guard_ignores_an_earlier_runs_start_output() {
+  new_repo first; local tr="$TMP/transcript.jsonl" old="$START_OUT"
+  "$SH" state aborted >/dev/null; "$SH" start second >/dev/null || fail "second start failed"
+  transcript "$tr" "strawhats start first" "$old"
+  stop_guard "$tr"; assert_rc 0
+}
+test_stop_guard_allows_stop_without_branch_or_base() {
+  new_repo; local tr="$TMP/transcript.jsonl" f
+  transcript "$tr" "strawhats start demo" "$START_OUT"
+  for f in BRANCH BASE; do
+    mv "$SD/$f" "$TMP/$f.bak"
+    stop_guard "$tr"; assert_rc 0; [[ -z "$OUT" ]] || fail "$f missing: $OUT"
+    : > "$SD/$f"; stop_guard "$tr"; assert_rc 0                                  # empty
+    rm "$SD/$f"; mkdir "$SD/$f"; stop_guard "$tr"; assert_rc 0                   # unreadable (also as root)
+    [[ -z "$OUT" ]] || fail "$f unreadable: $OUT"
+    rmdir "$SD/$f"; mv "$TMP/$f.bak" "$SD/$f"
+  done
+}
 # mtime <file>: epoch mtime, GNU then BSD
 mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
 test_r3_stop_guard_allowed_stop_keeps_heartbeat() {
   new_repo; local tr="$TMP/transcript.jsonl" j m0
-  echo 'ran: strawhats start demo' > "$tr"
+  transcript "$tr" "$START_OUT"
   j="$(jq -nc --arg c "$R" --arg t "$tr" '{cwd:$c,transcript_path:$t}')"
   touch -d "330 minutes ago" "$SD/STATUS.md"; m0="$(mtime "$SD/STATUS.md")"
   local i; for i in 1 2 3; do OUT="$("$REPO/hooks/stop-guard.sh" <<<"$j" 2>&1)"; RC=$?; done
@@ -786,7 +819,7 @@ test_bug3_start_archives_stop_guard_log() {
 # ---------- followups: stale member tasks, unreadable plugin cache (AC-1, AC-2, Z1, Z2) ----------
 test_ac1_stop_guard_stale_member_task_does_not_exempt() {
   new_repo; local tr="$TMP/transcript.jsonl" j
-  echo 'ran: strawhats start demo' > "$tr"
+  transcript "$tr" "$START_OUT"
   j="$(jq -nc --arg c "$R" --arg t "$tr" '{cwd:$c,transcript_path:$t}')"
   export STRAWHATS_TASK_TTL_MIN=5
   "$SH" task start usopp "job" --eta 5m --steps 1 >/dev/null

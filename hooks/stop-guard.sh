@@ -15,8 +15,11 @@ sd="$(dirname "$common")/.strawhats"
 [[ -f "$sd/STATE" ]] || exit 0
 [[ "$(head -1 "$sd/STATE")" == running ]] || exit 0
 (cd "$cwd" && "$(dirname "$0")/../bin/strawhats" active) >/dev/null 2>&1 || exit 0   # a stale (crashed) run never blocks
-# only the session that started this run (its transcript ran `strawhats start`)
-[[ -n "$transcript" && -f "$transcript" ]] && grep -q 'strawhats start' "$transcript" || exit 0
+# only the session that started this run: its transcript holds the line `strawhats start` printed for this branch and base.
+# The command's bare words are no proof: the skill texts contain them, so any chat that loads a skill would match.
+branch="$(cat "$sd/BRANCH" 2>/dev/null)"; base="$(cat "$sd/BASE" 2>/dev/null)"
+[[ -n "$branch" && -n "$base" ]] || exit 0
+[[ -n "$transcript" && -f "$transcript" ]] && grep -qF "branch:       $branch (from $base)" "$transcript" || exit 0
 
 # a member (not Luffy) with an open task (a start row with no later done row) is mid-work: allow this stop,
 # but only if its last start/tick is younger than STRAWHATS_TASK_TTL_MIN (default 30): an abandoned task must not exempt forever
