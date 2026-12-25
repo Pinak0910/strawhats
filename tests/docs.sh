@@ -205,18 +205,238 @@ test_chat_commands() {
 }
 test_doc_chat_and_push() {
   need README.md "strawhats can-push" '`yes:`' '`no:`' '`unknown:`' "/strawhats board" "/strawhats status" \
-    "/strawhats doctor" "/strawhats active" "After updating to 0.7.0"
+    "/strawhats doctor" "/strawhats active"
   local s; s="$(section CHANGELOG.md '^## 0[.]7[.]0')"
   need "$s" "strawhats can-push" "/strawhats board" 're-run `install.sh`'
 }
 test_doc_version() {
   local v old new
   v="$(python3 -c 'import json; print(json.load(open(".claude-plugin/plugin.json"))["version"])')"
-  [[ "$(printf '0.7.0\n%s\n' "$v" | sort -V | head -n 1)" == 0.7.0 ]] || fail "plugin version $v is older than 0.7.0"
+  [[ "$(printf '0.8.0\n%s\n' "$v" | sort -V | head -n 1)" == 0.8.0 ]] || fail "plugin version $v is older than 0.8.0"
+  need README.md "After updating to 0.8.0"
+  new="$(grep -n -m1 '^## 0\.8\.0' CHANGELOG.md | cut -d: -f1)"; old="$(grep -n -m1 '^## 0\.7\.0' CHANGELOG.md | cut -d: -f1)"
+  [[ -n "$new" && -n "$old" ]] && (( new < old )) || fail "CHANGELOG.md needs '## 0.8.0' above '## 0.7.0'"
   new="$(grep -n -m1 '^## 0\.6\.0' CHANGELOG.md | cut -d: -f1)"; old="$(grep -n -m1 '^## 0\.5\.0' CHANGELOG.md | cut -d: -f1)"
   [[ -n "$new" && -n "$old" ]] && (( new < old )) || fail "CHANGELOG.md needs '## 0.6.0' above '## 0.5.0'"
   new="$(grep -n -m1 '^## 0\.7\.0' CHANGELOG.md | cut -d: -f1)"; old="$(grep -n -m1 '^## 0\.6\.0' CHANGELOG.md | cut -d: -f1)"
   [[ -n "$new" && -n "$old" ]] && (( new < old )) || fail "CHANGELOG.md needs '## 0.7.0' above '## 0.6.0'"
+}
+
+test_doc_affected() {
+  local s; s="$(section README.md '^## Module map')"
+  need "$s" "strawhats affected [--base B]" "strawhats.modules" "paths:" "tests: none" "uses:" \
+    '`[web] uses: api` means web depends on api' "a change in api makes web due" '`*` stops at `/`' \
+    "result:" "base:" "changed:" "why:" "warn:" "note:" "module:" "no-tests:" "test:" \
+    "| 0 |" "| 1 |" "| 3 |" "dead path" "Never pipe" 'if out="$(strawhats affected)" && ! grep -qx' "sed -n 's/^test: //p'" \
+    'do bash -c "$cmd" || exit 1; done 3<<<' 'npm test    # any non-zero exit, or result: all' "the full suite is the safe choice" \
+    '`**` is not supported' "a warning from a ref lookup" "git tracks files under \`.strawhats/\`" \
+    "configured not to notice" "review the map before running it on a branch you don't trust" 'cd "$(git rev-parse --show-toplevel)" || exit 1' \
+    '| 3 | No map, or a broken one' '| 1 | Error on stderr' "Without \`--base\`" "digits" "leading \`./\`" "only keys" "symlink" \
+    "unreadable folder" "changes no files in your project" "--base HEAD" "git-ignored" "assume-unchanged" "skip-worktree" 'forgotten `uses`'
+  need README.md "strawhats.modules  "
+  need CONTRIBUTING.md "strawhats.modules" "a new file needs a row in"
+  need README.md "| See which tests a change needs | \`strawhats affected\`"
+  need "$(section CHANGELOG.md '^## 0[.]8[.]0')" "strawhats affected" 're-run `install.sh`'
+}
+
+# ---------- the module map (strawhats.modules), read by a small parser of our own ----------
+# map_parse <file>: sets MODS (map order) and PATHS/TESTS/USES per module; fails on any line it can't read
+map_parse() {
+  local line m="" n=0 key val
+  MODS=(); declare -gA PATHS=() TESTS=() USES=()
+  [[ -r "$1" ]] || fail "$1 is missing"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    n=$((n + 1)); line="${line%$'\r'}"
+    line="${line#"${line%%[![:space:]]*}"}"; line="${line%"${line##*[![:space:]]}"}"
+    [[ -n "$line" && "$line" != \#* ]] || continue
+    if [[ "$line" =~ ^\[([A-Za-z0-9._-]+)\]$ ]]; then
+      m="${BASH_REMATCH[1]}"; [[ -z "${PATHS[$m]+x}" ]] || fail "line $n: duplicate module $m"
+      MODS+=("$m"); PATHS[$m]=""; TESTS[$m]=""; USES[$m]=""
+    elif [[ -n "$m" && "$line" =~ ^(paths|tests|uses):[[:space:]]*(.+)$ ]]; then
+      key="${BASH_REMATCH[1]}"; val="${BASH_REMATCH[2]}"
+      case "$key" in
+        paths) [[ "$val" != *'**'* ]] || fail "line $n: ** is not supported; end a folder with /"
+          PATHS[$m]+="$val"$'\n';;
+        tests) TESTS[$m]+="$val"$'\n';;
+        uses) USES[$m]+="$val ";;
+      esac
+    else fail "line $n: not a map line: $line"; fi
+  done <"$1"
+  (( ${#MODS[@]} )) || fail "$1 has no modules"
+}
+# map_regex <path>: '*' stops at '/', a trailing '/' takes everything below, the rest is literal
+map_regex() {
+  local p="$1" i c re="^"
+  for (( i = 0; i < ${#p}; i++ )); do
+    c="${p:i:1}"
+    case "$c" in
+      '*') re+='[^/]*';;
+      '.'|'['|']'|'('|')'|'{'|'}'|'+'|'?'|'^'|'$'|'|'|'\') re+="\\$c";;
+      *) re+="$c";;
+    esac
+  done
+  [[ "$p" == */ ]] || re+='$'
+  printf '%s\n' "$re"
+}
+# map_claims <path-pattern> <file>
+map_claims() { local re; re="$(map_regex "$1")"; [[ "$2" =~ $re ]]; }
+# map_unclaimed <file...>: print the files no module of the parsed map claims
+map_unclaimed() {
+  local f m p hit
+  for f in "$@"; do
+    hit=0
+    for m in "${MODS[@]}"; do
+      while IFS= read -r p; do
+        if [[ -n "$p" ]] && map_claims "$p" "$f"; then hit=1; fi
+      done <<<"${PATHS[$m]}"
+    done
+    (( hit )) || printf '%s\n' "$f"
+  done
+}
+
+test_map_covers_every_tracked_file() {
+  local files missing
+  mapfile -d '' -t files < <(git ls-files -z)
+  (( ${#files[@]} )) || fail "git ls-files listed nothing"
+  map_parse strawhats.modules
+  missing="$(map_unclaimed "${files[@]}")"
+  [[ -z "$missing" ]] || fail "files in no module:"$'\n'"$missing"
+  # the check must notice a removed row
+  awk '/^\[/ { skip = /^\[memory\]/ } !skip' strawhats.modules >"$TMP/no-memory.modules"
+  map_parse "$TMP/no-memory.modules"
+  missing="$(map_unclaimed "${files[@]}")"
+  [[ $'\n'"$missing"$'\n' == *$'\nmemory/nami.md\n'* ]] || fail "removing the memory row left memory/nami.md claimed"
+}
+test_map_is_valid() {
+  local files m u p t f hit filter
+  mapfile -d '' -t files < <(git ls-files -z)
+  map_parse strawhats.modules
+  for m in "${MODS[@]}"; do
+    [[ -n "${PATHS[$m]}" ]] || fail "[$m] has no paths"
+    [[ -n "${TESTS[$m]}" ]] || fail "[$m] has no tests"
+    for u in ${USES[$m]}; do [[ -n "${PATHS[$u]+x}" ]] || fail "[$m] uses unknown module $u"; done
+    while IFS= read -r p; do
+      [[ -n "$p" ]] || continue
+      hit=0; for f in "${files[@]}"; do if map_claims "$p" "$f"; then hit=1; break; fi; done
+      (( hit )) || fail "[$m] path matches nothing: $p"
+    done <<<"${PATHS[$m]}"
+    while IFS= read -r t; do
+      [[ -n "$t" ]] || continue
+      [[ "$t" =~ ^bash\ (tests/[a-z]+\.sh)(\ ([A-Za-z0-9_]+))?$ ]] || fail "[$m] unexpected test command: $t"
+      f="${BASH_REMATCH[1]}"; filter="${BASH_REMATCH[3]}"
+      [[ -f "$f" ]] || fail "[$m] $f does not exist"
+      grep -qE "^test_[A-Za-z0-9_]*${filter}[A-Za-z0-9_]*\(\)" "$f" || fail "[$m] filter '$filter' matches no test in $f"
+    done <<<"${TESTS[$m]}"
+  done
+}
+
+# safe_script <affected-rc> <affected-output> [failing-command]: run README's script against stubs;
+# sets RC, and RAN to the commands it ran ('full' is the full suite)
+safe_script() {
+  local d="$TMP/safe"; rm -rf "$d"; mkdir -p "$d/bin"; git -C "$d" init -q
+  awk '/^## / { m = /^## Module map/ } m && /^```/ { if (f) exit; f = /^```bash/; next } f' "$REPO/README.md" >"$d/safe.sh"
+  [[ -s "$d/safe.sh" ]] || fail "README.md has no safe script"
+  printf '%s' "$2" >"$d/out"
+  printf '#!/bin/sh\ncat "%s"\nexit %s\n' "$d/out" "$1" >"$d/bin/strawhats"
+  printf '#!/bin/sh\necho full >>"%s"\n[ "%s" != full ]\n' "$d/ran" "${3:-}" >"$d/bin/npm"
+  printf '#!/bin/sh\necho "$1" >>"%s"\n[ "%s" != "$1" ]\n' "$d/ran" "${3:-}" >"$d/bin/t"
+  chmod +x "$d/bin/"*
+  (cd "$d" && PATH="$d/bin:$PATH" bash safe.sh >/dev/null 2>&1); RC=$?
+  RAN="$(paste -sd' ' "$d/ran" 2>/dev/null)"
+}
+# ran <case> <rc> <commands>
+ran() { [[ "$RC" == "$2" && "$RAN" == "$3" ]] || fail "$1: rc $RC ran '$RAN', wanted rc $2 ran '$3'"; }
+
+test_doc_affected_safe_script() {
+  local two=$'result: affected\nmodule: a (changed)\ntest: t a\ntest: t b\n'
+  safe_script 0 "$two"; ran affected 0 "a b"
+  safe_script 0 $'result: none\n'; ran none 0 ""
+  safe_script 0 $'result: all\nwhy: unmapped file: x\ntest: t a\n'; ran all 0 full
+  safe_script 0 $'result: all\ntest: t a\n' full; ran "all, failing suite" 1 full
+  safe_script 0 $'result: affected\nnote: result: all\ntest: t a\n'; ran "not a whole line" 0 a
+  safe_script 1 ""; ran "exit 1" 0 full
+  safe_script 3 $'result: all\nnote: no usable module list\n'; ran "exit 3" 0 full
+  safe_script 0 "$two" a; ran "failing test" 1 a
+}
+
+test_map_rejects_double_star() {
+  printf '[a]\npaths: src/**/*.ts\ntests: none\n' >"$TMP/stars.modules"
+  ! (map_parse "$TMP/stars.modules") 2>/dev/null || fail "map_parse accepted **"
+}
+
+# reach <file> <expected module and test lines>: change one file in the clone and ask the real command
+reach() {
+  local out got
+  echo "# touched" >>"$1"
+  out="$("$REPO/bin/strawhats" affected --base HEAD 2>&1)" || fail "$1: affected failed: $out"
+  git checkout -q -- "$1"
+  got="$(grep -E '^(module|test):' <<<"$out")"
+  [[ "$got" == "$2" ]] || fail "$1: wanted < got >"$'\n'"$(diff <(echo "$2") <(echo "$got"))"
+}
+test_map_reaches_the_right_modules() {
+  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+  git diff --binary HEAD >"$TMP/wip.patch" && git clone -q "$REPO" "$TMP/reach" && cd "$TMP/reach" || fail "clone failed"
+  [[ ! -s "$TMP/wip.patch" ]] || git apply --index "$TMP/wip.patch" || fail "could not copy uncommitted changes"
+  git diff --cached --quiet || git -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -qm map || fail "commit failed"
+
+  local all="test: bash tests/cli.sh" map="test: bash tests/docs.sh map_" inst="test: bash tests/cli.sh install"
+  local docs="test: bash tests/docs.sh" eta="test: bash tests/cli.sh eta_guidance" stop="test: bash tests/cli.sh stop_guard"
+  local les="test: bash tests/cli.sh les" nl=$'\n'
+  local cli_tests="$all$nl$map$nl$inst$nl$docs$nl$eta$nl$stop"
+
+  reach bin/strawhats "module: cli (changed)
+module: hooks (uses cli)
+module: install (uses cli)
+module: prompts (uses cli)
+$cli_tests"
+  reach hooks/guard-git.sh "module: cli (uses hooks)
+module: hooks (changed)
+module: install (uses hooks)
+module: prompts (uses cli)
+$cli_tests"
+  reach install.sh "module: install (changed)
+$inst
+$docs"
+  local f
+  for f in agents/nami.md skills/go/SKILL.md souls/luffy.md user-skills/strawhats/SKILL.md; do
+    reach "$f" "module: install (uses prompts)
+module: prompts (changed)
+$inst
+$docs
+$eta
+$stop"
+  done
+  reach memory/nami.md "module: cli (uses memory)
+module: hooks (uses cli)
+module: install (uses cli)
+module: prompts (uses cli)
+module: memory (changed)
+$cli_tests
+$les"
+  reach README.md "module: docs (changed)
+$docs"
+  reach tests/cli.sh "module: cli (uses suite-cli)
+module: hooks (uses suite-cli)
+module: install (uses suite-cli)
+module: prompts (uses suite-cli)
+module: memory (uses suite-cli)
+module: suite-cli (changed)
+$cli_tests
+$les"
+  reach tests/docs.sh "module: cli (uses suite-docs)
+module: hooks (uses cli)
+module: install (uses suite-docs)
+module: prompts (uses suite-docs)
+module: memory (uses suite-docs)
+module: docs (uses suite-docs)
+module: suite-docs (changed)
+$cli_tests
+$les"
+  reach CREW.md "module: cli (changed)
+module: hooks (uses cli)
+module: install (uses cli)
+module: prompts (changed)
+$cli_tests"
 }
 
 run_tests "${1:-}"
