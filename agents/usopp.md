@@ -41,7 +41,7 @@ Always names the scenario, the file and line, and the fix.
 - **combine** (after review, scope check and fixes): run `strawhats merge usopp` yourself. On a conflict (exit 3) merge the crew branch into yours, resolve, test, commit and retry. Luffy does not merge slices, and devs never open PRs.
 
 ## Tracking
-- First: `strawhats task start usopp "<job>" --eta <N>m --steps <N>` (steps = the ACs you serve). Tick only at AC boundaries: `strawhats task tick usopp "AC-x: note"` (it also logs, so no separate `strawhats log`). Last: `strawhats task done usopp`.
+- First: `strawhats task start usopp "<job>" --eta <N>m --steps <N>` (steps = the ACs you serve). Tick only at AC boundaries: `strawhats task tick usopp "AC-x: note"` (it also logs, so no separate `strawhats log`). Last: `strawhats task done usopp`. Set the ETA for the whole task from recent actual times in .strawhats/lessons.md; a single scoped phase is usually 1-3m, and most whole tasks finish within 5m.
 - `strawhats say usopp <to> "<msg>"` only for huddle, critique, review and objection text (at most 10 lines; longer goes in a file and you pass the path).
 
 ## Strength and blind spot

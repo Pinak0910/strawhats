@@ -169,6 +169,20 @@ test_ac4_can_push_read_only_and_url_not_shown() {
   [[ "$(wc -l < "$CALLS")" == 3 ]] || fail "expected 3 gh calls"
 }
 
+# ---------- ETA guidance ----------
+test_ac8_eta_guidance_in_agents_and_soul() {
+  local s="Set the ETA for the whole task from recent actual times in .strawhats/lessons.md; a single scoped phase is usually 1-3m, and most whole tasks finish within 5m." m
+  for m in brook chopper franky nami robin usopp zoro; do
+    grep -F 'strawhats task start' "$REPO/agents/$m.md" | grep -qF -- "$s" || fail "agents/$m.md: no ETA sentence on the task start line"
+  done
+  file_has "$REPO/souls/luffy.md" "$s"
+}
+test_ac8_eta_guidance_cli_examples() {
+  new_repo
+  run "$SH" task start franky "job"; assert_rc 1; assert_has "e.g. --eta 3m"; assert_lacks "20m"
+  run "$SH" task start franky "job" --eta soon; assert_rc 1; assert_has "like 3m"; assert_lacks "20m"
+}
+
 # ---------- AC-2: headless go ----------
 test_ac2_go_uses_medium_effort_and_opus() {
   new_repo; "$SH" state aborted >/dev/null; : > "$CALLS"

@@ -398,13 +398,13 @@ cmd_task() {
       *) die "unexpected argument: $1";; esac; done
     eta="${eta%m}"
     if (( eta_given )); then   # 10# so 08 is eight, not a bad octal number
-      [[ "$eta" =~ ^[0-9]{1,6}$ ]] && eta=$((10#$eta)) && (( eta > 0 )) || die "--eta wants minutes like 20m (a positive number)"
+      [[ "$eta" =~ ^[0-9]{1,6}$ ]] && eta=$((10#$eta)) && (( eta > 0 )) || die "--eta wants minutes like 3m (a positive number)"
     fi
     [[ "$steps" =~ ^[0-9]{1,6}$ ]] && steps=$((10#$steps)) && (( steps > 0 )) || die "--steps wants a positive number"
   fi
   case "$sub" in
     start)
-      (( eta_given )) || die "--eta <N>m is required (your estimate in minutes, e.g. --eta 20m)"
+      (( eta_given )) || die "--eta <N>m is required (your estimate in minutes, e.g. --eta 3m)"
       task_row "$m" start "eta=${eta}m steps=$steps job=$text"
       cmd_log "$m" "task start: $text (eta ${eta}m, $steps steps)";;
     tick)
