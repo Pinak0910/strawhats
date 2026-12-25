@@ -63,7 +63,7 @@ Before any crew member is spawned on a PR run, the crew runs `strawhats can-push
 | Result | Exit | What happens |
 |---|---|---|
 | `yes:` | 0 | The run continues |
-| `no:` | 3 | You are asked to fix access or finish locally; a headless run finishes locally |
+| `no:` | 3 | No `origin` remote or no gh: finishes locally, no question. No access: you are asked to fix it or finish locally; a headless run finishes locally |
 | `unknown:` | 4 | You are told in one line and the run continues |
 
 A `yes:` is no guarantee (branch rules can still refuse a push); the run then finishes locally. Only the first push URL is checked.

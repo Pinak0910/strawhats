@@ -33,11 +33,12 @@ Every relay to the user mid-run is at most 2 lines.
    - For `review` (reviewing an existing PR or branch, no code to write), follow the playbook instead of steps 2–7.
 3. Pick a short slug (3–5 words). Run `strawhats start <slug>` from the project root. Add `--init` only if the folder is not a git repo. Add `--branch <name>` only if the user named a branch. Note the printed **crew worktree** and **run folder** (`RUN`).
 4. Tell the user in at most 2 lines: what you understood, the task type, and "the crew has set sail". Do NOT wait for a reply. Only if the requirement is truly ambiguous in a way the code cannot resolve, and the run is not headless: run `strawhats state waiting "<question>"`, ask ONE question, and end your turn. When they answer, run `strawhats state running` and continue.
-5. **Push check, before any spawn (PR runs only).** A run is a **local finish** if any of these holds: `--local`, the agreed terms say local, the user chooses local at this check, or a headless run gets `no` from it. Log a local finish as `DECISION (Luffy): local finish because …` in DISCUSSION.md.
-   Skip the check on a local finish and for `review` tasks. Otherwise run `strawhats can-push` and go by its exit code (never switch gh accounts yourself):
+5. **Push check, before any spawn.** A run is a **local finish** if any of these holds: `--local`, the agreed terms say local, the user chooses local at this check, the check finds no `origin` remote or no gh, or a headless run gets `no` from it. On every run, `--local` included, log a local finish as `DECISION (Luffy): local finish because …` in DISCUSSION.md.
+   Skip the check on a local finish and for `review` tasks (it is for PR runs only). Otherwise run `strawhats can-push` and go by its exit code (never switch gh accounts yourself):
    - `0` (yes): continue.
-   - `3` (no), interactive: run `strawhats state waiting "<question>"`, show the printed line, ask the user to choose, and end your turn: fix access or switch the gh account themselves, then you re-check; or finish locally. When they answer, run `strawhats state running`. If the re-check still says no, or the answer is neither choice, ask again.
-   - `3` (no), headless: do not ask. It is now a local finish, and the report says why.
+   - `3` with `no: there is no 'origin' remote` or `no: gh is not installed`, interactive or headless: it is a local finish; say so in one line and continue, no question.
+   - `3` with any other `no` (the account lacks access), interactive: run `strawhats state waiting "<question>"`, show the printed line, ask the user to choose, and end your turn: fix access or switch the gh account themselves, then you re-check; or finish locally. When they answer, run `strawhats state running`. If the re-check still says no, or the answer is neither choice, ask again.
+   - `3` with any other `no`, headless: do not ask. It is now a local finish, and the report says why.
    - anything else (unknown, an old CLI): tell the user in one line, with the printed line or error, and continue.
 
 ## 2. Set Sail — Nami charts the course
@@ -104,8 +105,8 @@ You may overrule a MAJOR finding only by writing a DECISION with evidence. You m
 
 ## 8a. Finish — success
 1. **Release — Brook.** `strawhats worktree brook`, then ONE spawn of **brook** in `release` mode with the crew worktree, `RUN/PR.md` as the output path, and `RUN/REVIEW.md` (Robin's Evidence table and the Robin and Zoro verdicts). Brook writes the docs and changelog, writes `PR.md` complete (no placeholders; Luffy writes no PR text), and runs `strawhats merge brook` (exit 3: `git merge <crew-branch>`, resolve, retry). `PR.md` is line 1 the title (72 characters max), a blank line, then Summary, Changes, How it was verified, Review, Risks, and `Built by the StrawHats crew.`; Risks says that docs commits landed after the gate.
-2. The PR opens only after Robin APPROVE, no BLOCKING from Zoro, and `PR.md` exists. Devs never open PRs. On a local finish (section 1, step 5: go by the DECISION logged in DISCUSSION.md, and honour a later request from the user to finish locally), run `strawhats state done-local` and never `strawhats pr`. Otherwise run `strawhats pr`.
-3. If it fails because there is no remote, gh is missing, gh is not logged in, or the push or PR creation is refused or fails, run `strawhats state done-local` and remember why, and whether the push worked.
+2. The PR opens only after Robin APPROVE, no BLOCKING from Zoro, and `PR.md` exists. Devs never open PRs. On a local finish (any case in section 1, step 5, even if never logged; its logged DECISION; or a later request from the user), run `strawhats state done-local` and never `strawhats pr`. Otherwise run `strawhats pr`.
+3. If `strawhats pr` refuses for something the crew can fix (uncommitted changes in the crew worktree, missing `PR.md`), fix it and retry once. On a remote, gh, login or permission failure (a refused push or PR creation included), or if the retry fails too, run `strawhats state done-local` and remember why, and whether the push worked.
 4. Go to 9.
 
 ## 8b. Finish — escalation

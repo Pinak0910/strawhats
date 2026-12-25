@@ -3,6 +3,7 @@
 ## 0.7.0
 - Added: `strawhats can-push` checks whether the active gh account can push to origin. The kickoff and the run loop use it before any crew member is spawned (PR runs only). Re-run `install.sh` after updating, or the old agents and skills stay cached.
 - Added: `/strawhats board`, `status`, `doctor` and `active` run that command in chat instead of starting a kickoff.
+- Fixed: the stop hook no longer mistakes a chat that only loaded the skill for the run's own session.
 - Changed: every member bases time estimates on recent actual times.
 
 ## 0.6.0
