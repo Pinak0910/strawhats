@@ -15,6 +15,8 @@
 #   strawhats tokens <member> <n> [<member> <n> ...]   record model tokens per member (append-only; correct with a negative n)
 #   strawhats board [--watch]            per-member progress, overdue/stalled flags, tokens and % of total, last 5 log lines
 #   strawhats scope <franky|usopp|chopper>  files changed outside the member's slice (Owns: in PLAN.md)
+#   strawhats affected [--base B]        modules a change reaches, per ./strawhats.modules, and the tests due (read-only;
+#                                        runs nothing). Exit 0 list is good, 3 run the full suite, 1 error
 #   strawhats is-protected <ref>         exit 0 if the branch is protected (STRAWHATS_PROTECTED), 1 if not
 #   strawhats state <running|waiting|escalated|done-local|aborted> ["note"]
 #   strawhats can-push                   can the active gh account push to origin? exit 0 yes, 3 no, 4 unknown (read-only)
@@ -560,6 +562,243 @@ cmd_scope() {
   echo "scope ok"
 }
 
+# ---------- affected: which modules a change reaches (strawhats.modules; reads only, needs no run) ----------
+aff_fail() { die "git failed: git $*"; }
+aff_git() { git -C "$AFF_TOP" "$@" || aff_fail "$@"; }          # for calls whose output is one value
+aff_maybe() {   # git calls where exit 1 means "no": output in AFF_OUT, returns 1 then, dies on any other failure.
+  # never call it inside $( ): a die there exits with 1, which would read as "no"
+  local rc=0; AFF_OUT="$(git -C "$AFF_TOP" "$@")" || rc=$?
+  (( rc <= 1 )) || aff_fail "$@"
+  return "$rc"
+}
+# a ref that names a missing commit is a broken repository, not "no such ref"
+aff_has() { aff_maybe rev-parse -q --verify "$1" && aff_git cat-file -e "$1^{commit}"; }
+aff_list() {   # <git args>: its NUL-separated paths -> AFF_LIST. A temp file, so that a failure cannot read as "none"
+  local f err rc=0
+  err="$(git -C "$AFF_TOP" "$@" 2>&1 >"$AFF_TMP")" || rc=$?
+  [[ -z "$err" ]] || printf '%s\n' "$err" >&2
+  # ls-files only warns about a folder it cannot read, and exits 0: any warning there means files are missing
+  (( ! rc )) && [[ -z "$err" || "$1" != ls-files ]] || aff_fail "$@"
+  AFF_LIST=()
+  while IFS= read -r -d '' f; do AFF_LIST+=("$f"); done < "$AFF_TMP"
+}
+
+# aff_parse <map>: fills M_ORDER, M_PATHS, M_TESTS (newline separated), M_USES, M_NONE, and M_ERR[line]
+aff_parse() {
+  local line n=0 cur="" skip=0 key val u
+  local -A has_paths=() has_tests=() at=() clash=()
+  local -a uses=()
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    n=$((n + 1))
+    line="${line#"${line%%[![:space:]]*}"}"; line="${line%"${line##*[![:space:]]}"}"
+    [[ -n "$line" && "$line" != '#'* ]] || continue
+    if [[ "$line" == '['* ]]; then
+      cur=""; skip=1
+      if ! [[ "$line" =~ ^\[([A-Za-z0-9._-]+)\]$ ]]; then aff_err_at "$n" "malformed line"
+      elif [[ -n "${at[${BASH_REMATCH[1]}]:-}" ]]; then aff_err_at "$n" "duplicate module: ${BASH_REMATCH[1]}"
+      else
+        cur="${BASH_REMATCH[1]}"; skip=0; at[$cur]=$n; M_ORDER+=("$cur")
+        M_PATHS[$cur]=""; M_TESTS[$cur]=""; M_USES[$cur]=""; M_NONE[$cur]=0
+      fi
+      continue
+    fi
+    (( ! skip )) || continue
+    if [[ "$line" != *:* ]]; then aff_err_at "$n" "malformed line"; continue; fi
+    key="${line%%:*}"; val="${line#*:}"; val="${val#"${val%%[![:space:]]*}"}"
+    if [[ -z "$cur" ]]; then aff_err_at "$n" "key before the first module"; continue; fi
+    case "$key" in
+      paths) has_paths[$cur]=1;;
+      tests)
+        if [[ -n "${has_tests[$cur]:-}" && -z "${clash[$cur]:-}" ]] && [[ "$val" == none || "${M_NONE[$cur]}" == 1 ]]; then
+          clash[$cur]=1; aff_err_at "$n" "tests: none beside another tests line"
+        fi
+        has_tests[$cur]=1;;
+      uses) ;;
+      *) aff_err_at "$n" "unknown key: $key"; continue;;
+    esac
+    if [[ -z "$val" ]]; then aff_err_at "$n" "empty value for $key"; continue; fi
+    case "$key" in
+      paths) M_PATHS[$cur]+="$val"$'\n';;
+      tests) if [[ "$val" == none ]]; then M_NONE[$cur]=1; else M_TESTS[$cur]+="$val"$'\n'; fi;;
+      uses) M_USES[$cur]+=" $val"
+            local -a names; read -r -a names <<< "$val"
+            for u in "${names[@]}"; do uses+=("$n $u"); done;;
+    esac
+  done < "$1"
+  for cur in ${M_ORDER[@]+"${M_ORDER[@]}"}; do
+    [[ -n "${has_paths[$cur]:-}" ]] || aff_err_at "${at[$cur]}" "module $cur has no paths"
+    [[ -n "${has_tests[$cur]:-}" ]] || aff_err_at "${at[$cur]}" "module $cur has no tests"
+  done
+  for u in ${uses[@]+"${uses[@]}"}; do
+    # only a valid name is ever looked up, so "@" and "*" never reach the array as keys
+    [[ "${u#* }" =~ ^[A-Za-z0-9._-]+$ && -n "${at["${u#* }"]:-}" ]] || aff_err_at "${u%% *}" "unknown module in uses: ${u#* }"
+  done
+  (( ${#M_ORDER[@]} )) || M_ERR[n + 1]+="why: broken map: no modules"$'\n'
+}
+aff_err_at() { M_ERR[$1]+="why: broken map: line $1: $2"$'\n'; }
+
+# aff_regex <path pattern>: the anchored regex for it. '*' stops at '/', a trailing '/' leaves the end open
+aff_regex() {
+  local re; re="^$(LC_ALL=C sed 's/[[\\.(){^$+?|]/\\&/g; s/\*/[^\/]*/g' <<< "$1")"
+  [[ "$1" == */ ]] || re+='$'
+  printf '%s' "$re"
+}
+
+# aff_base: fills AFF_REV, the ref to compare with (empty if there is none)
+aff_base() {
+  local common sd cur="" run ref b
+  AFF_REV=""
+  common="$(aff_git rev-parse --path-format=absolute --git-common-dir)"; sd="$(dirname "$common")/.strawhats"
+  if aff_maybe symbolic-ref -q HEAD; then cur="${AFF_OUT#refs/heads/}"; fi     # stays empty when detached
+  if [[ -f "$sd/BASE" && -f "$sd/BRANCH" ]]; then
+    run="$(cat "$sd/BRANCH")"
+    if [[ "$cur" == "$run" || "$cur" == "$run--"* ]]; then
+      b="$(cat "$sd/BASE")"
+      for ref in "refs/remotes/origin/$b" "refs/heads/$b" "$b"; do
+        if aff_has "$ref"; then AFF_REV="$ref"; return 0; fi
+      done
+    fi
+  fi
+  if [[ "$cur" == main || "$cur" == master ]]; then
+    if aff_has "refs/remotes/origin/$cur"; then AFF_REV="refs/remotes/origin/$cur"; fi
+    return 0
+  fi
+  ref=""; if aff_maybe symbolic-ref -q refs/remotes/origin/HEAD; then ref="$AFF_OUT"; fi
+  if [[ -n "$ref" ]] && aff_has "$ref"; then AFF_REV="$ref"; return 0; fi
+  local where
+  for where in refs/remotes/origin/ refs/heads/; do
+    local found=()
+    for b in main master; do if aff_has "$where$b"; then found+=("$where$b"); fi; done
+    (( ${#found[@]} )) || continue
+    (( ${#found[@]} != 1 )) || AFF_REV="${found[0]}"
+    return 0
+  done
+}
+
+cmd_affected() {
+  local usage="usage: strawhats affected [--base B]" given="" LC_ALL=C
+  while (( $# )); do
+    [[ "$1" == --base && -z "$given" && -n "${2:-}" && "$2" != -* ]] || die "$usage"
+    given="$2"; shift 2
+  done
+  [[ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" == true ]] || die "not inside a git work tree"
+  AFF_TOP="$(git rev-parse --show-toplevel)" || aff_fail rev-parse --show-toplevel
+  if [[ -n "$given" ]]; then
+    git -C "$AFF_TOP" rev-parse -q --verify "$given^{commit}" >/dev/null 2>&1 || die "base not found: $given"
+  fi
+
+  local -a M_ORDER=() M_ERR=() whys=() warns=() notes=()
+  local -A M_PATHS=() M_TESTS=() M_USES=() M_NONE=()
+  local map="$AFF_TOP/strawhats.modules" note_full="note: no usable module list; run the project's full test suite"
+  if [[ -f "$map" && -r "$map" ]]; then aff_parse "$map"; else M_ERR[0]="why: no strawhats.modules at the repository root"$'\n'; fi
+  if (( ${#M_ERR[@]} )); then
+    echo "result: all"; printf '%s' "${M_ERR[@]}"; echo "$note_full"; return 3
+  fi
+
+  # the base, and why the changes cannot be listed (if they cannot)
+  local all=0 changed=unknown mb="" ahead
+  if ! aff_has HEAD; then AFF_BASE=none; whys+=("no commits yet")
+  else
+    if [[ -n "$given" ]]; then AFF_BASE="$given"; AFF_REV="$given"      # printed exactly as given
+    else
+      aff_base
+      AFF_BASE="${AFF_REV#refs/remotes/}"; AFF_BASE="${AFF_BASE#refs/heads/}"; AFF_BASE="${AFF_BASE:-none}"
+    fi
+    if [[ "$AFF_BASE" == none ]]; then whys+=("no base branch found (pass --base <ref>)")
+    else
+      if aff_maybe merge-base --all "$AFF_REV" HEAD; then mb="$AFF_OUT"; else whys+=("no common ancestor with $AFF_BASE"); fi
+    fi
+  fi
+
+  local -A due=() seen=() claimed=() dead=()
+  local -a files=() unmapped=() AFF_LIST=()
+  local m p f u re hit
+  if [[ -n "$mb" ]]; then
+    AFF_TMP="$(mktemp)" || die "mktemp failed"; trap 'rm -f "$AFF_TMP"' EXIT
+    local -a diff=(diff --name-only -z --no-renames --no-relative --ignore-submodules=none)
+    local -a others=(ls-files -z --others --exclude-standard)
+    # three diffs: a staged edit undone only in the working tree would hide in one. They run for every
+    # merge base: after a criss-cross merge one base alone can hide a change
+    local b
+    while IFS= read -r b; do
+      aff_list "${diff[@]}" "$b" HEAD --;     files+=(${AFF_LIST[@]+"${AFF_LIST[@]}"})
+      aff_list "${diff[@]}" --cached "$b" --; files+=(${AFF_LIST[@]+"${AFF_LIST[@]}"})
+      aff_list "${diff[@]}" "$b" --;          files+=(${AFF_LIST[@]+"${AFF_LIST[@]}"})
+    done <<< "$mb"
+    aff_list "${others[@]}";                 files+=(${AFF_LIST[@]+"${AFF_LIST[@]}"})
+    aff_list ls-files -z     # tracked files, for the map and dead-path checks
+    local tracked_map=0
+    for f in ${AFF_LIST[@]+"${AFF_LIST[@]}"}; do [[ "$f" != strawhats.modules ]] || tracked_map=1; done
+    ahead="$(aff_git rev-list --count "$AFF_REV..HEAD")"
+    (( ahead > 0 )) || notes+=("no commits ahead of $AFF_BASE; only uncommitted and untracked files count")
+
+    local -a uniq=()
+    for f in ${files[@]+"${files[@]}"}; do
+      [[ -n "${seen["./$f"]:-}" ]] || { seen["./$f"]=1; uniq+=("$f"); }
+    done
+    changed="${#uniq[@]} files"
+
+    for m in "${M_ORDER[@]}"; do
+      while IFS= read -r p; do
+        re="$(aff_regex "$p")"; hit=0
+        for f in ${uniq[@]+"${uniq[@]}"}; do
+          if [[ "$f" =~ $re ]]; then claimed["./$f"]=1; due[$m]=changed; hit=1; fi
+        done
+        (( ! hit )) || continue
+        for f in ${AFF_LIST[@]+"${AFF_LIST[@]}"}; do       # untracked ones are in uniq
+          if [[ "$f" =~ $re ]]; then hit=1; break; fi
+        done
+        (( hit )) || { warns+=("[$m] path matches nothing: $p (a folder needs a trailing /)"); dead[$m]=1; }
+      done <<< "${M_PATHS[$m]%$'\n'}"
+    done
+
+    if [[ -n "${seen[./strawhats.modules]:-}" ]] || (( ! tracked_map )) || [[ -L "$map" ]]; then     # a link can change unseen
+      whys+=("the map itself changed or is not committed")
+    else
+      for f in ${uniq[@]+"${uniq[@]}"}; do
+        [[ -n "${claimed["./$f"]:-}" ]] || unmapped+=("${f//$'\n'/?}")
+      done
+      for f in ${unmapped[@]+"${unmapped[@]:0:10}"}; do whys+=("unmapped file: $f"); done
+      (( ${#unmapped[@]} <= 10 )) || whys+=("and $(( ${#unmapped[@]} - 10 )) more unmapped files")
+    fi
+  fi
+  (( ! ${#whys[@]} )) || all=1
+
+  if (( all )); then for m in "${M_ORDER[@]}"; do due[$m]=all; done
+  else
+    for m in "${M_ORDER[@]}"; do [[ -n "${due[$m]:-}" || -z "${dead[$m]:-}" ]] || due[$m]="dead path"; done
+    # rounds: a module joins when it uses one that was due before this round, so cycles end
+    local -a next=(1) names=()
+    while (( ${#next[@]} )); do
+      next=()
+      for m in "${M_ORDER[@]}"; do
+        [[ -z "${due[$m]:-}" ]] || continue
+        read -r -a names <<< "${M_USES[$m]}"
+        for u in ${names[@]+"${names[@]}"}; do
+          if [[ -n "${due[$u]:-}" ]]; then next+=("$m $u"); break; fi
+        done
+      done
+      for u in ${next[@]+"${next[@]}"}; do due[${u% *}]="uses ${u#* }"; done
+    done
+  fi
+
+  if (( all )); then echo "result: all"; elif (( ${#due[@]} )); then echo "result: affected"; else echo "result: none"; fi
+  echo "base: $AFF_BASE"; echo "changed: $changed"
+  for u in ${whys[@]+"${whys[@]}"}; do printf 'why: %s\n' "$u"; done
+  for u in ${warns[@]+"${warns[@]}"}; do printf 'warn: %s\n' "$u"; done
+  for u in ${notes[@]+"${notes[@]}"}; do printf 'note: %s\n' "$u"; done
+  for m in "${M_ORDER[@]}"; do [[ -z "${due[$m]:-}" ]] || printf 'module: %s (%s)\n' "$m" "${due[$m]}"; done
+  for m in "${M_ORDER[@]}"; do [[ -z "${due[$m]:-}" || "${M_NONE[$m]}" != 1 ]] || printf 'no-tests: %s\n' "$m"; done
+  seen=()
+  for m in "${M_ORDER[@]}"; do
+    [[ -n "${due[$m]:-}" ]] || continue
+    while IFS= read -r p; do
+      [[ -n "$p" && -z "${seen["./$p"]:-}" ]] || continue
+      seen["./$p"]=1; printf 'test: %s\n' "$p"
+    done <<< "${M_TESTS[$m]}"
+  done
+}
+
 cmd_go() {
   [[ "${STRAWHATS_HEADLESS:-}" != 1 ]] || die "nested run refused (already inside a headless crew run)"
   local flags=""; [[ "${1:-}" == --local ]] && { flags="--local "; shift; }
@@ -597,6 +836,7 @@ case "${1:-}" in
   tokens) shift; cmd_tokens "$@";;
   board) shift; cmd_board "$@";;
   scope) shift; cmd_scope "$@";;
+  affected) shift; cmd_affected "$@";;
   active) cmd_active;;
   is-protected) shift; is_protected "${1:?ref}";;
   state) shift; cmd_state "$@";;
