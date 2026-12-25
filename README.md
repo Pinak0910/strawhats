@@ -55,6 +55,7 @@ It is safe to re-run.
 | From any terminal (headless) | `strawhats go "<requirement>"` |
 | Check a run | `strawhats status` |
 | Watch progress (no model tokens) | `strawhats board` (or `strawhats board --watch`) |
+| See which tests a change needs | `strawhats affected` ([module map](#module-map-which-tests-are-due)) |
 
 In chat, `/strawhats board`, `/strawhats status`, `/strawhats doctor` and `/strawhats active` run that command and show its output, with no kickoff. Longer text is a kickoff. `board --watch` is for a terminal only.
 
@@ -114,7 +115,9 @@ Run files live in `<project>/.strawhats/`. It is excluded from git through `.git
 
 ## Module map: which tests are due
 
-`strawhats affected [--base B]` lists the modules your change reaches and the tests that are due. It only reads, runs no tests and uses no model tokens. Committed, uncommitted and untracked files all count.
+`strawhats affected [--base B]` lists the modules your change reaches and the tests that are due. It changes no files in your project, runs no tests and uses no model tokens. Committed, uncommitted and untracked files all count.
+
+Without `--base`: the crew run's base on its own branches; on main or master, the same branch on origin; otherwise origin's default branch, or the only one of main and master. If none fits, every module is due.
 
 Commit a `strawhats.modules` file at the repository root:
 
@@ -135,6 +138,8 @@ paths: assets/
 tests: none
 ```
 
+- Module names use letters, digits, `.`, `_` and `-`. `paths`, `tests` and `uses` are the only keys; leave `uses` out if there is nothing to list.
+- Paths are relative to the repository root, without a leading `./` or `/`.
 - `paths` and `tests` take one value per line, so spaces need no quoting; repeat the key to add more. `uses` takes names separated by spaces.
 - A trailing `/` means everything below. `*` stops at `/`: `*.md` claims `README.md`, not `src/notes.md`. Other characters are literal. A file in two modules counts for both.
 - Every module needs `paths` and `tests`. `tests: none` says on purpose that it has none.
@@ -152,19 +157,20 @@ test: npm test -- api
 test: npm test -- web
 ```
 
-`result:` is `none`, `affected` or `all`. `why:` explains an `all`, `warn:` and `note:` flag things to check, and `no-tests:` names due modules without tests. Ignore keys you don't know.
+`result:` is `none`, `affected` or `all`. `why:` explains an `all`, `warn:` and `note:` flag things to check (for example `note: no commits ahead of ...` before your first commit), and `no-tests:` names due modules without tests. Ignore keys you don't know.
 
 | Exit | Meaning |
 |---|---|
 | 0 | The list can be trusted (`none`, `affected` or `all`) |
 | 3 | No map, or a broken one: every test is due and no list is printed |
-| 1 | Error on stderr, nothing on stdout |
+| 1 | Error on stderr, nothing on stdout (bad arguments, an unreadable folder, a failing git command) |
 
-Anything it can't place makes every module due (`all`), with the reason: a file in no module, a changed or uncommitted map, no usable base. A path that matches nothing (a typo, a moved file, a folder without its `/`) makes its module due as `(dead path)` until you fix the row.
+Anything it can't place makes every module due (`all`), with the reason: a file in no module, a changed, uncommitted or symlinked map, no usable base. A path that matches nothing (a typo, a moved file, a folder without its `/`) makes its module due as `(dead path)` until you fix the row.
 
 Never pipe `affected` straight into a shell: exits 1 and 3 print no `test:` lines, so nothing would run and it would look like a pass. Use:
 
 ```bash
+cd "$(git rev-parse --show-toplevel)" || exit 1   # the commands expect the repository root
 if out="$(strawhats affected)"; then
   printf '%s\n' "$out"
   while IFS= read -r cmd <&3; do bash -c "$cmd" || exit 1; done 3<<< "$(printf '%s\n' "$out" | sed -n 's/^test: //p')"

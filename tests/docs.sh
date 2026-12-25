@@ -228,9 +228,12 @@ test_doc_affected() {
     '`[web] uses: api` means web depends on api' "a change in api makes web due" '`*` stops at `/`' \
     "result:" "base:" "changed:" "why:" "warn:" "note:" "module:" "no-tests:" "test:" \
     "| 0 |" "| 1 |" "| 3 |" "dead path" "Never pipe" 'if out="$(strawhats affected)"; then' "sed -n 's/^test: //p'" \
-    'done 3<<<' "--base HEAD" "git-ignored" "assume-unchanged" "skip-worktree" 'forgotten `uses`'
+    'do bash -c "$cmd" || exit 1; done 3<<<' 'npm test    # any non-zero exit' 'cd "$(git rev-parse --show-toplevel)" || exit 1' \
+    '| 3 | No map, or a broken one' '| 1 | Error on stderr' "Without \`--base\`" "digits" "leading \`./\`" "only keys" "symlink" \
+    "unreadable folder" "changes no files in your project" "--base HEAD" "git-ignored" "assume-unchanged" "skip-worktree" 'forgotten `uses`'
   need README.md "strawhats.modules  "
-  need CONTRIBUTING.md "strawhats.modules"
+  need CONTRIBUTING.md "strawhats.modules" "a new file needs a row in"
+  need README.md "| See which tests a change needs | \`strawhats affected\`"
   need "$(section CHANGELOG.md '^## 0[.]8[.]0')" "strawhats affected" 're-run `install.sh`'
 }
 
@@ -290,20 +293,20 @@ map_unclaimed() {
 
 test_map_covers_every_tracked_file() {
   local files missing
-  mapfile -t files < <(git ls-files)
+  mapfile -d '' -t files < <(git ls-files -z)
   (( ${#files[@]} )) || fail "git ls-files listed nothing"
   map_parse strawhats.modules
   missing="$(map_unclaimed "${files[@]}")"
   [[ -z "$missing" ]] || fail "files in no module:"$'\n'"$missing"
   # the check must notice a removed row
-  awk '/^\[/ { skip = ($0 == "[memory]") } !skip' strawhats.modules >"$TMP/no-memory.modules"
+  awk '/^\[/ { skip = /^\[memory\]/ } !skip' strawhats.modules >"$TMP/no-memory.modules"
   map_parse "$TMP/no-memory.modules"
   missing="$(map_unclaimed "${files[@]}")"
   [[ $'\n'"$missing"$'\n' == *$'\nmemory/nami.md\n'* ]] || fail "removing the memory row left memory/nami.md claimed"
 }
 test_map_is_valid() {
   local files m u p t f hit filter
-  mapfile -t files < <(git ls-files)
+  mapfile -d '' -t files < <(git ls-files -z)
   map_parse strawhats.modules
   for m in "${MODS[@]}"; do
     [[ -n "${PATHS[$m]}" ]] || fail "[$m] has no paths"
@@ -335,8 +338,8 @@ reach() {
 }
 test_map_reaches_the_right_modules() {
   export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-  git clone -q "$REPO" "$TMP/reach" && cp strawhats.modules "$TMP/reach/" && cd "$TMP/reach" || fail "clone failed"
-  git add strawhats.modules
+  git diff --binary HEAD >"$TMP/wip.patch" && git clone -q "$REPO" "$TMP/reach" && cd "$TMP/reach" || fail "clone failed"
+  [[ ! -s "$TMP/wip.patch" ]] || git apply --index "$TMP/wip.patch" || fail "could not copy uncommitted changes"
   git diff --cached --quiet || git -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -qm map || fail "commit failed"
 
   local all="test: bash tests/cli.sh" map="test: bash tests/docs.sh map_" inst="test: bash tests/cli.sh install"
@@ -357,12 +360,15 @@ $cli_tests"
   reach install.sh "module: install (changed)
 $inst
 $docs"
-  reach agents/nami.md "module: install (uses prompts)
+  local f
+  for f in agents/nami.md skills/go/SKILL.md souls/luffy.md user-skills/strawhats/SKILL.md; do
+    reach "$f" "module: install (uses prompts)
 module: prompts (changed)
 $inst
 $docs
 $eta
 $stop"
+  done
   reach memory/nami.md "module: cli (uses memory)
 module: hooks (uses cli)
 module: install (uses cli)
