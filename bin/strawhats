@@ -17,7 +17,7 @@
 #   strawhats scope <franky|usopp|chopper>  files changed outside the member's slice (Owns: in PLAN.md)
 #   strawhats is-protected <ref>         exit 0 if the branch is protected (STRAWHATS_PROTECTED), 1 if not
 #   strawhats state <running|waiting|escalated|done-local|aborted> ["note"]
-#   strawhats can-push                  can the active gh account push to origin? exit 0 yes, 3 no, 4 unknown (read-only)
+#   strawhats can-push                   can the active gh account push to origin? exit 0 yes, 3 no, 4 unknown (read-only)
 #   strawhats pr [--ready]               push the crew branch and open a (draft) PR from .strawhats/PR.md
 #   strawhats finish                     remove run worktrees (branches are kept)
 #   strawhats lessons                    print the private lessons folder (creates nothing)
