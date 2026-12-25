@@ -1857,4 +1857,86 @@ test_aff_output_no_temp_files_left() {
   [[ -z "$(ls -A "$R.tmp")" ]] || fail "temp file left after a git failure"
 }
 
+# run files that select base $2 for branch $1, ignored by git unless a test force-adds them
+aff_state() { mkdir -p .strawhats; printf '%s' "$1" > .strawhats/BRANCH; printf '%s' "$2" > .strawhats/BASE; echo '/.strawhats/' >> .git/info/exclude; }
+aff_lib_on_main() {
+  aff 0 "$@" <<'EOF'
+result: affected
+base: main
+changed: 1 files
+module: lib (changed)
+test: t lib
+EOF
+}
+test_aff_base_run_files_tracked_by_git() {
+  aff_one; aff_put lib/a; aff_state feat @; git add -f .strawhats; aff_commit
+  aff 0 <<'EOF'
+result: all
+base: main
+changed: 3 files
+why: unmapped file: .strawhats/BASE
+why: unmapped file: .strawhats/BRANCH
+module: lib (all)
+module: other (all)
+test: t lib
+test: t other
+EOF
+}
+test_aff_base_run_files_tracked_in_other_case() {
+  aff_one; git switch -q main; aff_put .StrawHats/note; aff_commit; git switch -q -C feat
+  aff_put lib/a; aff_commit; aff_state feat @
+  aff_lib_on_main
+}
+test_aff_base_run_files_tracked_check_fails() {
+  aff_one; aff_state feat main; aff_stub
+  aff_failing '*ls-files *icase*' 1 "git failed: git "
+}
+test_aff_base_run_empty_branch_file_detached() {
+  aff_one; aff_put lib/a; aff_commit; git checkout -q --detach; aff_state "" HEAD
+  aff_lib_on_main
+}
+test_aff_base_run_empty_base_file() {
+  aff_one; aff_put lib/a; aff_commit; aff_state feat ""
+  aff_lib_on_main
+}
+test_aff_broken_double_star() {
+  aff_repo src/a <<'EOF'
+[api]
+paths: src/**/*.ts
+tests: t api
+EOF
+  aff 3 <<'EOF'
+result: all
+why: broken map: line 2: ** is not supported; end a folder with /
+note: no usable module list; run the project's full test suite
+EOF
+}
+aff_damaged_ref() {   # <ref file content>
+  aff_one; git switch -q main; aff_put lib/a; aff_commit; git switch -q -C feat
+  mkdir -p .git/refs/remotes/origin; printf '%s' "$1" > .git/refs/remotes/origin/main
+  aff_err "git failed: git rev-parse"
+}
+test_aff_base_empty_ref_file() { aff_damaged_ref ""; }
+test_aff_base_garbage_ref_file() { aff_damaged_ref "garbage"; }
+test_aff_base_empty_run_base_ref_file() {
+  aff_one; aff_state feat trunk; : > .git/refs/heads/trunk
+  aff_err "git failed: git rev-parse"
+}
+test_aff_base_missing_refs_stay_quiet() {
+  aff_one; aff_put lib/a; aff_commit; aff_state feat nosuch
+  git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/gone
+  aff_lib_on_main
+  [[ -z "$ERR" ]] || fail "stderr: $ERR"
+}
+test_aff_base_branch_called_none() {
+  aff_one; git branch -q none main; aff_put lib/a; aff_commit
+  aff 0 --base none <<'EOF'
+result: affected
+base: none
+changed: 1 files
+module: lib (changed)
+test: t lib
+EOF
+}
+
 run_tests "${1:-}"
