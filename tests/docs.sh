@@ -227,8 +227,10 @@ test_doc_affected() {
   need "$s" "strawhats affected [--base B]" "strawhats.modules" "paths:" "tests: none" "uses:" \
     '`[web] uses: api` means web depends on api' "a change in api makes web due" '`*` stops at `/`' \
     "result:" "base:" "changed:" "why:" "warn:" "note:" "module:" "no-tests:" "test:" \
-    "| 0 |" "| 1 |" "| 3 |" "dead path" "Never pipe" 'if out="$(strawhats affected)"; then' "sed -n 's/^test: //p'" \
-    'do bash -c "$cmd" || exit 1; done 3<<<' 'npm test    # any non-zero exit' 'cd "$(git rev-parse --show-toplevel)" || exit 1' \
+    "| 0 |" "| 1 |" "| 3 |" "dead path" "Never pipe" 'if out="$(strawhats affected)" && ! grep -qx' "sed -n 's/^test: //p'" \
+    'do bash -c "$cmd" || exit 1; done 3<<<' 'npm test    # any non-zero exit, or result: all' "the full suite is the safe choice" \
+    '`**` is not supported' "a warning from a ref lookup" "git tracks files under \`.strawhats/\`" \
+    "configured not to notice" "review the map before running it on a branch you don't trust" 'cd "$(git rev-parse --show-toplevel)" || exit 1' \
     '| 3 | No map, or a broken one' '| 1 | Error on stderr' "Without \`--base\`" "digits" "leading \`./\`" "only keys" "symlink" \
     "unreadable folder" "changes no files in your project" "--base HEAD" "git-ignored" "assume-unchanged" "skip-worktree" 'forgotten `uses`'
   need README.md "strawhats.modules  "
@@ -253,7 +255,8 @@ map_parse() {
     elif [[ -n "$m" && "$line" =~ ^(paths|tests|uses):[[:space:]]*(.+)$ ]]; then
       key="${BASH_REMATCH[1]}"; val="${BASH_REMATCH[2]}"
       case "$key" in
-        paths) PATHS[$m]+="$val"$'\n';;
+        paths) [[ "$val" != *'**'* ]] || fail "line $n: ** is not supported; end a folder with /"
+          PATHS[$m]+="$val"$'\n';;
         tests) TESTS[$m]+="$val"$'\n';;
         uses) USES[$m]+="$val ";;
       esac
@@ -325,6 +328,40 @@ test_map_is_valid() {
       grep -qE "^test_[A-Za-z0-9_]*${filter}[A-Za-z0-9_]*\(\)" "$f" || fail "[$m] filter '$filter' matches no test in $f"
     done <<<"${TESTS[$m]}"
   done
+}
+
+# safe_script <affected-rc> <affected-output> [failing-command]: run README's script against stubs;
+# sets RC, and RAN to the commands it ran ('full' is the full suite)
+safe_script() {
+  local d="$TMP/safe"; rm -rf "$d"; mkdir -p "$d/bin"; git -C "$d" init -q
+  awk '/^## / { m = /^## Module map/ } m && /^```/ { if (f) exit; f = /^```bash/; next } f' "$REPO/README.md" >"$d/safe.sh"
+  [[ -s "$d/safe.sh" ]] || fail "README.md has no safe script"
+  printf '%s' "$2" >"$d/out"
+  printf '#!/bin/sh\ncat "%s"\nexit %s\n' "$d/out" "$1" >"$d/bin/strawhats"
+  printf '#!/bin/sh\necho full >>"%s"\n[ "%s" != full ]\n' "$d/ran" "${3:-}" >"$d/bin/npm"
+  printf '#!/bin/sh\necho "$1" >>"%s"\n[ "%s" != "$1" ]\n' "$d/ran" "${3:-}" >"$d/bin/t"
+  chmod +x "$d/bin/"*
+  (cd "$d" && PATH="$d/bin:$PATH" bash safe.sh >/dev/null 2>&1); RC=$?
+  RAN="$(paste -sd' ' "$d/ran" 2>/dev/null)"
+}
+# ran <case> <rc> <commands>
+ran() { [[ "$RC" == "$2" && "$RAN" == "$3" ]] || fail "$1: rc $RC ran '$RAN', wanted rc $2 ran '$3'"; }
+
+test_doc_affected_safe_script() {
+  local two=$'result: affected\nmodule: a (changed)\ntest: t a\ntest: t b\n'
+  safe_script 0 "$two"; ran affected 0 "a b"
+  safe_script 0 $'result: none\n'; ran none 0 ""
+  safe_script 0 $'result: all\nwhy: unmapped file: x\ntest: t a\n'; ran all 0 full
+  safe_script 0 $'result: all\ntest: t a\n' full; ran "all, failing suite" 1 full
+  safe_script 0 $'result: affected\nnote: result: all\ntest: t a\n'; ran "not a whole line" 0 a
+  safe_script 1 ""; ran "exit 1" 0 full
+  safe_script 3 $'result: all\nnote: no usable module list\n'; ran "exit 3" 0 full
+  safe_script 0 "$two" a; ran "failing test" 1 a
+}
+
+test_map_rejects_double_star() {
+  printf '[a]\npaths: src/**/*.ts\ntests: none\n' >"$TMP/stars.modules"
+  ! (map_parse "$TMP/stars.modules") 2>/dev/null || fail "map_parse accepted **"
 }
 
 # reach <file> <expected module and test lines>: change one file in the clone and ask the real command

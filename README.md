@@ -117,7 +117,7 @@ Run files live in `<project>/.strawhats/`. It is excluded from git through `.git
 
 `strawhats affected [--base B]` lists the modules your change reaches and the tests that are due. It changes no files in your project, runs no tests and uses no model tokens. Committed, uncommitted and untracked files all count.
 
-Without `--base`: the crew run's base on its own branches; on main or master, the same branch on origin; otherwise origin's default branch, or the only one of main and master. If none fits, every module is due.
+Without `--base`: the crew run's base on its own branches (ignored when git tracks files under `.strawhats/`); on main or master, the same branch on origin; otherwise origin's default branch, or the only one of main and master. If none fits, every module is due.
 
 Commit a `strawhats.modules` file at the repository root:
 
@@ -141,7 +141,7 @@ tests: none
 - Module names use letters, digits, `.`, `_` and `-`. `paths`, `tests` and `uses` are the only keys; leave `uses` out if there is nothing to list.
 - Paths are relative to the repository root, without a leading `./` or `/`.
 - `paths` and `tests` take one value per line, so spaces need no quoting; repeat the key to add more. `uses` takes names separated by spaces.
-- A trailing `/` means everything below. `*` stops at `/`: `*.md` claims `README.md`, not `src/notes.md`. Other characters are literal. A file in two modules counts for both.
+- A trailing `/` means everything below. `*` stops at `/`: `*.md` claims `README.md`, not `src/notes.md`. `**` is not supported (end a folder with `/`). Other characters are literal. A file in two modules counts for both.
 - Every module needs `paths` and `tests`. `tests: none` says on purpose that it has none.
 - Uses points at the dependency: `[web] uses: api` means web depends on api. So a change in api makes web due, and a change in web does not make api due. Indirect and circular uses work.
 
@@ -163,7 +163,7 @@ test: npm test -- web
 |---|---|
 | 0 | The list can be trusted (`none`, `affected` or `all`) |
 | 3 | No map, or a broken one: every test is due and no list is printed |
-| 1 | Error on stderr, nothing on stdout (bad arguments, an unreadable folder, a failing git command) |
+| 1 | Error on stderr, nothing on stdout (bad arguments, an unreadable folder, a failing git command, a warning from a ref lookup) |
 
 Anything it can't place makes every module due (`all`), with the reason: a file in no module, a changed, uncommitted or symlinked map, no usable base. A path that matches nothing (a typo, a moved file, a folder without its `/`) makes its module due as `(dead path)` until you fix the row.
 
@@ -171,17 +171,20 @@ Never pipe `affected` straight into a shell: exits 1 and 3 print no `test:` line
 
 ```bash
 cd "$(git rev-parse --show-toplevel)" || exit 1   # the commands expect the repository root
-if out="$(strawhats affected)"; then
+if out="$(strawhats affected)" && ! grep -qx 'result: all' <<< "$out"; then
   printf '%s\n' "$out"
   while IFS= read -r cmd <&3; do bash -c "$cmd" || exit 1; done 3<<< "$(printf '%s\n' "$out" | sed -n 's/^test: //p')"
 else
-  npm test    # any non-zero exit: run your full suite
+  printf '%s\n' "$out"
+  npm test    # any non-zero exit, or result: all: run your full suite
 fi
 ```
 
+`result: all` lists only the tests the map knows, so an unmapped module's own tests may be missing and the full suite is the safe choice. Test commands come from the map, so review the map before running it on a branch you don't trust.
+
 To check only uncommitted work, pass `--base HEAD`.
 
-What it cannot see: changes to git-ignored files, edits hidden with `git update-index --assume-unchanged` or `--skip-worktree`, and a forgotten `uses`. A missing or wrong `uses` skips a test with no sign, so review the map like code.
+What it cannot see: changes to git-ignored files, edits hidden with `git update-index --assume-unchanged` or `--skip-worktree`, changes git is configured not to notice, and a forgotten `uses`. A missing or wrong `uses` skips a test with no sign, so review the map like code.
 
 ## Safety rails
 
