@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.0
+- Added: `strawhats affected [--base B]` reads a project's `strawhats.modules` map and lists the modules a change reaches and the tests that are due. Re-run `install.sh` after updating, or the old agents and skills stay cached.
+- Added: a module map for StrawHats itself, checked by `tests/docs.sh`.
+
 ## 0.7.0
 - Added: `strawhats can-push` checks whether the active gh account can push to origin. The kickoff and the run loop use it before any crew member is spawned (PR runs only). Re-run `install.sh` after updating, or the old agents and skills stay cached.
 - Added: `/strawhats board`, `status`, `doctor` and `active` run that command in chat instead of starting a kickoff.

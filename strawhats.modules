@@ -1,0 +1,59 @@
+# Module map for `strawhats affected`. A new file needs a row here (tests/docs.sh checks it).
+# "uses" is written by hand: keep it true, or a test can be skipped with no sign.
+
+[cli]
+paths: bin/
+paths: CREW.md
+tests: bash tests/cli.sh
+tests: bash tests/docs.sh map_
+uses: hooks memory suite-cli suite-docs
+
+[hooks]
+paths: hooks/
+tests: bash tests/cli.sh
+uses: cli suite-cli
+
+[install]
+paths: install.sh
+paths: .claude-plugin/
+tests: bash tests/cli.sh install
+tests: bash tests/docs.sh
+uses: cli hooks prompts suite-cli suite-docs
+
+[prompts]
+paths: CREW.md
+paths: agents/
+paths: souls/
+paths: playbooks/
+paths: skills/
+paths: user-skills/
+tests: bash tests/docs.sh
+tests: bash tests/cli.sh eta_guidance
+tests: bash tests/cli.sh stop_guard
+uses: cli suite-cli suite-docs
+
+[memory]
+paths: memory/
+tests: bash tests/cli.sh les
+tests: bash tests/docs.sh
+uses: suite-cli suite-docs
+
+[docs]
+paths: README.md
+paths: CHANGELOG.md
+paths: CONTRIBUTING.md
+paths: LICENSE
+paths: .gitignore
+paths: strawhats.modules
+tests: bash tests/docs.sh
+uses: suite-docs
+
+[suite-cli]
+paths: tests/cli.sh
+paths: tests/lib.sh
+tests: bash tests/cli.sh
+
+[suite-docs]
+paths: tests/docs.sh
+paths: tests/lib.sh
+tests: bash tests/docs.sh
