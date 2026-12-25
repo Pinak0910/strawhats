@@ -1078,4 +1078,603 @@ test_les_no_run_needed() {
   [[ ! -e "$W/.strawhats" ]] || fail "created a run folder"
 }
 
+# ---------- affected ----------
+# aff_repo [file...]: temp repo holding the map read from stdin plus the files, committed on main; then on branch feat
+aff_repo() {
+  R="$(mktemp -d "$TMP/aff.XXXXXX")"; cd "$R" || exit 1
+  git init -q -b main; cat > strawhats.modules
+  local f; for f in "$@"; do aff_put "$f"; done
+  git add -A; git commit -q -m base; git switch -q -c feat
+}
+aff_put() { mkdir -p "$(dirname "./$1")"; echo "${2:-x}" >> "./$1"; }
+aff_commit() { git add -A; git commit -q -m change; }
+# aff <rc> [args...]: run affected; stdout must equal the text on stdin exactly; stderr is left in ERR
+aff() {
+  local rc="$1" want; shift; want="$(cat)"
+  OUT="$("$SH" affected "$@" 2>"$TMP/aff.err")"; RC=$?; ERR="$(cat "$TMP/aff.err")"
+  assert_rc "$rc"
+  [[ "$OUT" == "$want" ]] || fail "stdout differs (stderr: $ERR)"$'\n'"$(diff <(printf '%s\n' "$want") <(printf '%s\n' "$OUT"))"
+}
+# aff_err <text> [args...]: exit 1, nothing on stdout, the text on stderr
+aff_err() {
+  local msg="$1"; shift
+  aff 1 "$@" </dev/null
+  [[ "$ERR" == *"$msg"* ]] || fail "stderr lacks '$msg': $ERR"
+}
+# aff_shop: web uses api uses db; assets has no tests; a and b use each other
+aff_shop() {
+  aff_repo db/x api/x web/x assets/x a/x b/x <<'EOF'
+# invented shop
+[web]
+paths: web/
+tests: make web
+tests: make lint
+uses: api
+[api]
+paths: api/
+tests: make api
+tests: make lint
+uses: db
+[db]
+paths: db/
+tests: make db
+[assets]
+paths: assets/
+tests: none
+[a]
+paths: a/
+tests: make a
+uses: b
+[b]
+paths: b/
+tests: make b
+uses: a
+[meta]
+paths: strawhats.modules
+tests: make meta
+EOF
+}
+
+test_aff_uses_indirect() {
+  aff_shop; aff_put db/x; aff_commit
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 1 files
+module: web (uses api)
+module: api (uses db)
+module: db (changed)
+test: make web
+test: make lint
+test: make api
+test: make db
+EOF
+}
+test_aff_uses_not_backwards() {
+  aff_shop; aff_put web/x; aff_commit
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 1 files
+module: web (changed)
+test: make web
+test: make lint
+EOF
+}
+test_aff_uses_cycle() {
+  aff_shop; aff_put b/x; aff_commit
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 1 files
+module: a (uses b)
+module: b (changed)
+test: make a
+test: make b
+EOF
+}
+test_aff_uses_first_due_before_round() {
+  # top lists mid before low: mid is only added in the same round, so the name printed is low
+  aff_repo low/x mid/x top/x <<'EOF'
+[top]
+paths: top/
+tests: t top
+uses: mid low
+[mid]
+paths: mid/
+tests: t mid
+uses: low
+[low]
+paths: low/
+tests: t low
+EOF
+  aff_put low/x
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 1 files
+note: no commits ahead of main; only uncommitted and untracked files count
+module: top (uses low)
+module: mid (uses low)
+module: low (changed)
+test: t top
+test: t mid
+test: t low
+EOF
+}
+
+aff_one() {   # one module "lib" over lib/, one "other" so that a wrong claim would show
+  aff_repo lib/a lib/b other/x <<'EOF'
+[lib]
+paths: lib/
+tests: t lib
+[other]
+paths: other/
+paths: strawhats.modules
+tests: t other
+EOF
+}
+aff_lib_due() {   # <changed count>
+  aff 0 <<EOF
+result: affected
+base: main
+changed: $1 files
+module: lib (changed)
+test: t lib
+EOF
+}
+test_aff_changes_committed() { aff_one; aff_put lib/a; aff_commit; aff_lib_due 1; }
+test_aff_changes_staged() { aff_one; aff_put lib/a; git add -A; git status --porcelain | grep -q '^M ' || fail fixture
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 1 files
+note: no commits ahead of main; only uncommitted and untracked files count
+module: lib (changed)
+test: t lib
+EOF
+}
+test_aff_changes_unstaged() { aff_one; aff_put other/x; aff_commit; aff_put lib/a
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 2 files
+module: lib (changed)
+module: other (changed)
+test: t lib
+test: t other
+EOF
+}
+test_aff_changes_untracked() { aff_one; aff_put other/x; aff_commit; git reset -q --hard main; aff_put lib/new
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 1 files
+note: no commits ahead of main; only uncommitted and untracked files count
+module: lib (changed)
+test: t lib
+EOF
+}
+test_aff_changes_staged_then_undone() {
+  aff_one; aff_put lib/a y; git add -A; git show main:lib/a > lib/a; aff_put other/x
+  git commit -q -m other -- other/x
+  [[ -z "$(git diff --name-only main -- lib)" ]] || fail fixture
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 2 files
+module: lib (changed)
+module: other (changed)
+test: t lib
+test: t other
+EOF
+}
+test_aff_changes_committed_then_undone_in_tree() {
+  aff_one; aff_put lib/a; aff_commit; git show main:lib/a > lib/a; aff_lib_due 1
+}
+test_aff_changes_deleted() { aff_one; git rm -q lib/a; aff_commit; aff_lib_due 1; rm lib/b; aff_lib_due 2; }
+test_aff_changes_rename_both_sides() {
+  aff_one; git mv lib/a other/a; aff_commit
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 2 files
+module: lib (changed)
+module: other (changed)
+test: t lib
+test: t other
+EOF
+}
+test_aff_changes_diff_config_ignored() {
+  aff_one; git config diff.relative true; git config diff.renames true; aff_put lib/a; aff_commit
+  cd lib || exit 1; aff_lib_due 1
+}
+
+# aff_all <base> <why> [extra line...]: a two module map where everything is due
+aff_all() {
+  local base="$1" why="$2"; shift 2
+  aff 0 <<EOF
+result: all
+base: $base
+changed: ${CHANGED:-unknown}
+why: $why
+${1:+$1
+}module: lib (all)
+module: other (all)
+test: t lib
+test: t other
+EOF
+}
+test_aff_all_unmapped() {
+  aff_one; aff_put stray.txt; aff_put lib/a; aff_commit
+  CHANGED="2 files" aff_all main "unmapped file: stray.txt"
+}
+test_aff_all_unmapped_more_and_odd_names() {
+  aff_one; local i; for i in 01 02 03 04 05 06 07 08 09 10 11 12; do aff_put "u$i"; done
+  local want="result: all
+base: main
+changed: 12 files"
+  for i in 01 02 03 04 05 06 07 08 09 10; do want+=$'\n'"why: unmapped file: u$i"; done
+  want+="
+why: and 2 more unmapped files
+note: no commits ahead of main; only uncommitted and untracked files count
+module: lib (all)
+module: other (all)
+test: t lib
+test: t other"
+  aff 0 <<< "$want"
+  rm u*; printf 'x' > $'n\nl'
+  aff 0 <<'EOF'
+result: all
+base: main
+changed: 1 files
+why: unmapped file: n?l
+note: no commits ahead of main; only uncommitted and untracked files count
+module: lib (all)
+module: other (all)
+test: t lib
+test: t other
+EOF
+  rm $'n\nl'; printf x > 'lib/$(touch pwned)'; printf x > 'lib/a]b'; printf x > 'lib/@'; printf x > $'lib/\xff'
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 4 files
+note: no commits ahead of main; only uncommitted and untracked files count
+module: lib (changed)
+test: t lib
+EOF
+  [[ ! -e pwned ]] || fail "a file name was executed"
+}
+test_aff_all_map_changed() {
+  aff_one; echo '# edit' >> strawhats.modules; aff_put stray; aff_commit
+  CHANGED="2 files" aff_all main "the map itself changed or is not committed"
+}
+test_aff_all_map_untracked() {
+  aff_one; git rm -q --cached strawhats.modules; git commit -q -m untrack; git branch -q -f main HEAD
+  CHANGED="1 files" aff_all main "the map itself changed or is not committed" "note: no commits ahead of main; only uncommitted and untracked files count"
+  echo strawhats.modules >> .git/info/exclude
+  CHANGED="0 files" aff_all main "the map itself changed or is not committed" "warn: [other] path matches nothing: strawhats.modules (a folder needs a trailing /)
+note: no commits ahead of main; only uncommitted and untracked files count"
+}
+test_aff_all_no_base_main() {
+  aff_one; git switch -q main; aff_all none "no base branch found (pass --base <ref>)"
+  aff_put lib/a
+  aff 0 --base HEAD <<'EOF'
+result: affected
+base: HEAD
+changed: 1 files
+note: no commits ahead of HEAD; only uncommitted and untracked files count
+module: lib (changed)
+test: t lib
+EOF
+}
+test_aff_all_no_base_master_with_leftover_main() {
+  aff_one; git switch -q -c master; git branch -q -f main HEAD; git switch -q main; aff_put lib/a; aff_commit; git switch -q master
+  aff_all none "no base branch found (pass --base <ref>)"
+}
+test_aff_all_no_base_both() {
+  aff_one; git branch -q master main; aff_put lib/a; aff_commit
+  aff_all none "no base branch found (pass --base <ref>)"
+}
+test_aff_all_no_commits() {
+  R="$(mktemp -d "$TMP/aff.XXXXXX")"; cd "$R" || exit 1; git init -q -b main
+  printf '[lib]\npaths: lib/\ntests: t lib\n[other]\npaths: other/\ntests: t other\n' > strawhats.modules
+  aff_all none "no commits yet"
+}
+test_aff_all_no_common_ancestor() {
+  aff_one; git switch -q --orphan lone; git checkout -q main -- .; git commit -q -m lone
+  aff_all main "no common ancestor with main"
+}
+
+# aff_bad <map text> <why line...>: a broken map prints only the why lines and the note
+aff_bad() {
+  printf '%b' "$1" > strawhats.modules; shift
+  local want="result: all" w; for w in "$@"; do want+=$'\n'"why: $w"; done
+  want+=$'\n'"note: no usable module list; run the project's full test suite"
+  aff 3 <<< "$want"
+}
+test_aff_broken_missing() {
+  aff_one; rm strawhats.modules
+  local want="result: all
+why: no strawhats.modules at the repository root
+note: no usable module list; run the project's full test suite"
+  aff 3 <<< "$want"
+  mkdir strawhats.modules; aff 3 <<< "$want"
+  rmdir strawhats.modules; printf '[a]\npaths: a\ntests: t\n' > strawhats.modules; chmod 000 strawhats.modules
+  [[ -r strawhats.modules ]] || aff 3 <<< "$want"   # root can read anything
+}
+test_aff_broken_kinds() {
+  aff_one
+  local ok='[a]\npaths: lib/\ntests: t\n' B="broken map:"
+  aff_bad "${ok}what is this\n" "$B line 4: malformed line"
+  aff_bad "${ok}[bad name]\nbogus: 1\n" "$B line 4: malformed line"
+  aff_bad "${ok}color: red\n" "$B line 4: unknown key: color"
+  aff_bad "paths: x\n${ok}" "$B line 1: key before the first module"
+  aff_bad "${ok}paths:\n" "$B line 4: empty value for paths"
+  aff_bad "${ok}uses:  \n" "$B line 4: empty value for uses"
+  aff_bad "[a]\npaths: x\ntests:\n" "$B line 3: empty value for tests"
+  aff_bad "${ok}[a]\npaths: y\n" "$B line 4: duplicate module: a"
+  aff_bad "[a]\ntests: t\n" "$B line 1: module a has no paths"
+  aff_bad "[a]\npaths: x\n" "$B line 1: module a has no tests"
+  aff_bad "${ok}tests: none\n" "$B line 4: tests: none beside another tests line"
+  aff_bad "[a]\npaths: x\ntests: none\ntests: t\ntests: u\n" "$B line 4: tests: none beside another tests line"
+  aff_bad "${ok}uses: a ghost\n" "$B line 4: unknown module in uses: ghost"
+  aff_bad "${ok}uses: @ *\n" "$B line 4: unknown module in uses: @" "$B line 4: unknown module in uses: *"   # not "all keys"
+  aff_bad "" "$B no modules"
+  aff_bad "# only a comment\n\n" "$B no modules"
+  aff_bad "${ok}  # indented comment\npaths: z # not a comment\n#\nuses : a\n" "$B line 7: unknown key: uses "
+}
+test_aff_broken_two_problems_in_line_order() {
+  aff_one
+  aff_bad '[a]\nuses: ghost\nnonsense\n' "broken map: line 1: module a has no paths" "broken map: line 1: module a has no tests" \
+    "broken map: line 2: unknown module in uses: ghost" "broken map: line 3: malformed line"
+}
+
+test_aff_paths_star_stops_at_slash() {
+  aff_repo README.md <<'EOF'
+[docs]
+paths: *.md
+tests: t docs
+[meta]
+paths: strawhats.modules
+tests: t meta
+EOF
+  aff_put src/prompts/system.md
+  aff 0 <<'EOF'
+result: all
+base: main
+changed: 1 files
+why: unmapped file: src/prompts/system.md
+note: no commits ahead of main; only uncommitted and untracked files count
+module: docs (all)
+module: meta (all)
+test: t docs
+test: t meta
+EOF
+}
+test_aff_paths_kinds() {
+  local files=(pkg-one/deep/er/f "my docs/a b.md" 'app/[id]/page' 'app/(group)/page' 'q?/f' 'a+b.{c}^$|/f' cfg/top shared/s)
+  printf '%s\n' '[dirs]' 'paths: pkg*/' 'tests: t dirs' '[space]' 'paths:   my docs/a b.md  ' 'tests: sh -c "a: b" # kept' \
+    '[lit]' 'paths: app/[id]/page' 'paths: app/(group)/page' 'paths: q?/f' 'paths: a+b.{c}^$|/f' 'tests: t lit' \
+    '[cfg]' 'paths: cfg/*' 'paths: shared/' 'tests: t cfg' '[share]' 'paths: shared/s' 'paths: strawhats.modules' 'tests: none' \
+    > "$TMP/aff.map"
+  aff_repo "${files[@]}" < "$TMP/aff.map"
+  local f; for f in "${files[@]}"; do aff_put "$f"; done
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 8 files
+note: no commits ahead of main; only uncommitted and untracked files count
+module: dirs (changed)
+module: space (changed)
+module: lit (changed)
+module: cfg (changed)
+module: share (changed)
+no-tests: share
+test: t dirs
+test: sh -c "a: b" # kept
+test: t lit
+test: t cfg
+EOF
+  git checkout -q .; aff_put cfg/sub/deeper     # cfg/* is only the files directly in cfg
+  aff 0 <<'EOF'
+result: all
+base: main
+changed: 1 files
+why: unmapped file: cfg/sub/deeper
+note: no commits ahead of main; only uncommitted and untracked files count
+module: dirs (all)
+module: space (all)
+module: lit (all)
+module: cfg (all)
+module: share (all)
+no-tests: share
+test: t dirs
+test: sh -c "a: b" # kept
+test: t lit
+test: t cfg
+EOF
+}
+test_aff_paths_crlf_and_no_last_newline() {
+  printf '[lib]\r\n paths: lib/ \r\ntests: t lib\r\n\r\n[m]\r\npaths: strawhats.modules\r\ntests: t m' > "$TMP/aff.map"
+  aff_repo lib/a < "$TMP/aff.map"; aff_put lib/a; aff_commit; aff_lib_due 1
+}
+test_aff_paths_dead() {
+  aff_repo lib/a old/f app/x <<'EOF'
+[lib]
+paths: lib/
+tests: t lib
+[old]
+paths: old
+tests: none
+[app]
+paths: app/
+tests: t app
+uses: old
+[m]
+paths: strawhats.modules
+paths: old/f
+tests: t m
+EOF
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 0 files
+warn: [old] path matches nothing: old (a folder needs a trailing /)
+note: no commits ahead of main; only uncommitted and untracked files count
+module: old (dead path)
+module: app (uses old)
+no-tests: old
+test: t app
+EOF
+}
+test_aff_paths_dead_loses_to_changed_and_deleted_is_not_dead() {
+  aff_repo lib/a gone <<'EOF'
+[lib]
+paths: lib/
+paths: typo/
+tests: t lib
+[g]
+paths: gone
+tests: t g
+EOF
+  git rm -q gone; aff_commit; aff_put lib/a
+  aff 0 <<'EOF'
+result: affected
+base: main
+changed: 2 files
+warn: [lib] path matches nothing: typo/ (a folder needs a trailing /)
+module: lib (changed)
+module: g (changed)
+test: t lib
+test: t g
+EOF
+}
+
+test_aff_base_run_base() {
+  aff_one; git branch -q trunk; git branch -q crew trunk; git switch -q crew; aff_put lib/a; aff_commit
+  mkdir .strawhats; echo trunk > .strawhats/BASE; echo crew > .strawhats/BRANCH; echo '/.strawhats/' >> .git/info/exclude
+  git branch -q -D main
+  local want="result: affected
+base: trunk
+changed: 1 files
+module: lib (changed)
+test: t lib"
+  aff 0 <<< "$want"
+  git switch -q -c crew--dev; aff 0 <<< "$want"
+  git switch -q -c unrelated; aff_all none "no base branch found (pass --base <ref>)"
+}
+test_aff_base_origin() {
+  aff_one; aff_put lib/a; aff_commit; git update-ref refs/remotes/origin/main main
+  git remote add origin https://example.invalid/w.git; git branch -q master main; aff_put other/x; aff_commit
+  local want="result: affected
+base: origin/main
+changed: 2 files
+module: lib (changed)
+module: other (changed)
+test: t lib
+test: t other"
+  aff 0 <<< "$want"
+  git switch -q main; git merge -q feat; aff 0 <<< "$want"        # on main: origin/main
+  git switch -q feat; git update-ref refs/remotes/origin/master main
+  aff_all none "no base branch found (pass --base <ref>)"          # both on origin: never fall back to local
+  git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main; aff 0 <<< "$want"
+  git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/nope
+  aff_all none "no base branch found (pass --base <ref>)"
+}
+test_aff_base_master_flag_detached_ambiguous() {
+  aff_one; git branch -q -m main master; aff_put lib/a; aff_commit
+  git tag master HEAD                                              # a tag of the same name must not win
+  local want="result: affected
+base: master
+changed: 1 files
+module: lib (changed)
+test: t lib"
+  aff 0 <<< "$want"
+  git checkout -q --detach; aff 0 <<< "$want"
+  git tag -d master >/dev/null
+  aff 0 --base HEAD <<'EOF'
+result: none
+base: HEAD
+changed: 0 files
+note: no commits ahead of HEAD; only uncommitted and untracked files count
+EOF
+  git checkout -q master
+  aff 0 --base 'feat~1' <<'EOF'
+result: none
+base: feat~1
+changed: 0 files
+note: no commits ahead of feat~1; only uncommitted and untracked files count
+EOF
+}
+test_aff_base_subfolder_and_linked_worktree() {
+  aff_one; aff_put lib/a; aff_commit
+  cd lib || exit 1; aff_lib_due 1
+  git worktree add -q "$R.wt" -b side main; cd "$R.wt" || exit 1
+  printf '[only]\npaths: *\npaths: */\ntests: t only\n' > strawhats.modules; aff_commit; aff_put fresh
+  aff 0 <<'EOF'
+result: all
+base: main
+changed: 2 files
+why: the map itself changed or is not committed
+module: only (all)
+test: t only
+EOF
+}
+
+test_aff_output_usage_and_bad_base() {
+  aff_one
+  local u="usage: strawhats affected [--base B]"
+  aff_err "$u" extra; aff_err "$u" --nope; aff_err "$u" --base; aff_err "$u" --base ''; aff_err "$u" --base -x
+  aff_err "$u" --base=main; aff_err "$u" --base main --base main
+  aff_err "base not found: nope" --base nope
+  aff_err "base not found: HEAD:lib" --base HEAD:lib
+  cd "$R/.git" || exit 1; aff_err "not inside a git work tree"
+  git clone -q --bare "$R" "$R.bare"; cd "$R.bare" || exit 1; aff_err "not inside a git work tree"
+  mkdir "$R.plain"; cd "$R.plain" || exit 1; GIT_CEILING_DIRECTORIES="$TMP" aff_err "not inside a git work tree"
+}
+test_aff_output_none_and_help() {
+  aff_one; aff 0 <<'EOF'
+result: none
+base: main
+changed: 0 files
+note: no commits ahead of main; only uncommitted and untracked files count
+EOF
+  run "$SH" --help; assert_has "strawhats affected [--base B]"
+}
+# a git that fails one chosen call: the FAIL_N-th call whose subcommand and arguments match FAIL_MATCH
+aff_stub() {
+  mkdir -p "$TMP/affstub"; REAL_GIT="$(command -v git)"; export REAL_GIT
+  cat > "$TMP/affstub/git" <<'EOF'
+#!/usr/bin/env bash
+all="$*"; [[ "${1:-}" == -C ]] && all="${*:3}"
+if [[ "$all" == $FAIL_MATCH ]]; then
+  echo . >> "$FAIL_LOG"
+  (( $(wc -l < "$FAIL_LOG") != FAIL_N )) || { echo "stub: boom" >&2; exit 128; }
+fi
+exec "$REAL_GIT" "$@"
+EOF
+  chmod +x "$TMP/affstub/git"
+}
+aff_failing() {   # <match> <n> <stderr text>
+  : > "$TMP/aff.log"
+  PATH="$TMP/affstub:$PATH" FAIL_MATCH="$1" FAIL_N="$2" FAIL_LOG="$TMP/aff.log" aff_err "$3"
+  [[ "$(wc -l < "$TMP/aff.log")" -ge "$2" ]] || fail "the stub never failed call $2 of '$1'"
+}
+test_aff_output_each_git_failure() {
+  aff_one; aff_put lib/a; aff_commit; aff_put lib/new; aff_stub
+  aff_failing 'diff *' 1 "git failed: git diff"
+  aff_failing 'diff *' 2 "git failed: git diff"
+  aff_failing 'diff *' 3 "git failed: git diff"
+  aff_failing 'ls-files *--others*' 1 "git failed: git ls-files"
+  aff_failing 'merge-base *' 1 "git failed: git merge-base"
+  # and every other call, one at a time
+  : > "$TMP/aff.log"
+  PATH="$TMP/affstub:$PATH" FAIL_MATCH='*' FAIL_N=0 FAIL_LOG="$TMP/aff.log" "$SH" affected >/dev/null || fail "stub run failed"
+  local n total; total="$(wc -l < "$TMP/aff.log")"; (( total >= 10 )) || fail "only $total git calls seen"
+  aff_failing '*' 1 "not inside a git work tree"
+  for (( n = 2; n <= total; n++ )); do aff_failing '*' "$n" "git failed: git "; done
+}
+
 run_tests "${1:-}"
