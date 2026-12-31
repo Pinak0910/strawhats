@@ -112,9 +112,39 @@ const same = a === b
 const obj = {
 const call = useThing(
 declare class Ambient {
+export const Card = ({
+const createUser = async ({
+const rows = ([
+const got = (await fetch(
+export default class extends Base {
+  #secret(a) {
+  static async #load() {
+  get (key) {
+  set (k, v) {
+  static *[Symbol.iterator]() {
+exports.run = function (a) {
+exports.named = function other(a) {
+module.exports = function build(a) {
+module.exports = (a) => {
+module.exports.z = async (
+Foo.prototype.bar = function
+  this.on_click = e => e
+window.a.b = async x => x
+x.y = compute(a)
+x.y === ((a) => a)
+x.y += (a) => a
+x.y = other
+this.total = (await sum(
+x[y] = function () {
+a.b(c = () => {
+isMap.working = (
+export const CHARS: List = ([
 JS
   scans "$(want ./a.ts '0 js' '1 plain' '2 fetchIt' '3 gen' '4 class Widget' '5 constructor' '6 load' '7 $reset' '8 get' '9 render' \
-    '22 arrow' '23 bare' '24 typed' '25 fn' '26 gen2' '27 long' '28 longer' '29 Comp' '35 class Ambient')" ./a.ts
+    '22 arrow' '23 bare' '24 typed' '25 fn' '26 gen2' '27 long' '28 longer' '29 Comp' '35 class Ambient' \
+    '36 Card' '37 createUser' '41 secret' '42 load' '43 get' '44 set' \
+    '46 exports.run' '47 exports.named' '48 build' '49 module.exports' '50 module.exports.z' '51 Foo.prototype.bar' \
+    '52 this.on_click' '53 window.a.b')" ./a.ts
 }
 
 test_scan_language_choice() {
@@ -142,6 +172,9 @@ test_scan_hard_input() {
   printf 'f() {\n\000\001\377() {\n' > bin.sh
   printf 'function crlf\r\n' > crlf.sh
   scans "$(want ./crlf.sh '0 sh' '1 crlf')" ./crlf.sh
+  printf '\357\273\277function bom() {\n' > bom.sh
+  printf '\357\273\277#!/bin/sh\nf() {\n' > bomtool
+  scans "$(want ./bom.sh '0 sh' '1 bom'; want ./bomtool '0 sh' '2 f')" ./bom.sh ./bomtool
   scans "$(want './x=1 \t.py' '0 py' '1 a' '2 class B'; want ./b.sh '0 sh' '1 ok' '3 last'; want ./bin.sh '0 sh' '1 f'
     want "$PWD/b.sh" '0 sh' '1 ok' '3 last')" './x=1 \t.py' ./b.sh ./bin.sh "$PWD/b.sh"
 }

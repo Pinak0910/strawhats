@@ -60,13 +60,16 @@ function js_value(r,   j) {
   if (r ~ /^[A-Za-z_$][A-Za-z0-9_$]*[ \t]*=>/) return 1
   if (substr(r, 1, 1) != "(") return 0
   j = close_paren(r)
-  if (!j) return r ~ /\([ \t]*$/
+  if (!j) return r ~ /^\([ \t]*[{]?[ \t]*$/    # the parameters go on below
   return substr(r, j + 1) ~ /^[ \t]*(:[^;]*)?=>/
 }
 # name(...) { with the brace after the matching ")", so a call that takes a callback is not one
 function js_method(s,   n, j) {
-  while (sub(/^(public|private|protected|static|async|readonly|override|abstract|get|set)[ \t]+/, "", s)) {}
+  # a modifier only when a name follows it: get(key) and set (k, v) are methods called get and set
+  while (match(s, /^(public|private|protected|static|async|readonly|override|abstract|get|set)[ \t]+/) &&
+         substr(s, RLENGTH + 1) ~ /^[A-Za-z_$#*[]/) s = substr(s, RLENGTH + 1)
   sub(/^\*[ \t]*/, "", s)
+  sub(/^#/, "", s)    # private
   if (!match(s, /^[A-Za-z_$][A-Za-z0-9_$]*/)) return
   n = cut_match(s); s = substr(s, RLENGTH + 1)
   if (n ~ /^(if|for|while|switch|catch|return|function|with|else|do|try)$/) return
@@ -74,6 +77,15 @@ function js_method(s,   n, j) {
   if (substr(s, 1, 1) != "(") return
   j = close_paren(s)
   if (j && substr(s, j + 1) ~ /^[ \t]*(:[^{};=]*)?\{/) emit(n)
+}
+# name.name = function or arrow, by its dotted name; a named function on module.exports by its own name
+function js_assign(n, r) {
+  sub(/[ \t]*=.*/, "", n)
+  if (r ~ /^\([ \t]*$/ || !js_value(r)) return    # a bare "(" here is mostly a long expression
+  if (n == "module.exports" && match(r, /^(async[ \t]+)?function([ \t]*\*[ \t]*|[ \t]+)[A-Za-z_$][A-Za-z0-9_$]*/)) {
+    n = cut_match(r); sub(/^.*[ \t*]/, "", n)
+  }
+  emit(n)
 }
 function scan_js(s,   t, n, rest) {
   t = s
@@ -83,14 +95,16 @@ function scan_js(s,   t, n, rest) {
     if (rest ~ /^[ \t]*[(<]/) emit(n)
   } else if (match(t, /^class[ \t]+[A-Za-z_$][A-Za-z0-9_$]*/)) {
     n = cut_match(t); sub(/^class[ \t]+/, "", n)
-    if (substr(t, RLENGTH + 1) ~ /^([ \t<{]|$)/) emit("class " n)
+    if (n !~ /^(extends|implements)$/ && substr(t, RLENGTH + 1) ~ /^([ \t<{]|$)/) emit("class " n)
   } else if (match(t, /^(const|let|var)[ \t]+[A-Za-z_$][A-Za-z0-9_$]*/)) {
     n = cut_match(t); rest = substr(t, RLENGTH + 1); sub(/^(const|let|var)[ \t]+/, "", n)
     if (sub(/^[ \t]*(:[^=]*)?=[ \t]*/, "", rest) && js_value(rest)) emit(n)
-  } else js_method(s)
+  } else if (match(t, /^[A-Za-z_$][A-Za-z0-9_$]*(\.[A-Za-z_$][A-Za-z0-9_$]*)+[ \t]*=[ \t]*/)) js_assign(cut_match(t), substr(t, RLENGTH + 1))
+  else js_method(s)
 }
 
 { sub(/\r$/, "") }
+FNR == 1 { sub(/^\357\273\277/, "") }    # byte order mark
 FNR == 1 { lang = lang_of(FILENAME, $0); if (lang != "") print FILENAME "\t0\t" lang }
 lang == "" || length($0) > 1000 { next }
 lang == "go" { scan_go($0); next }

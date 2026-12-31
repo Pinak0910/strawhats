@@ -219,7 +219,7 @@ test_doc_memory() {
   (( bytes <= 1100 )) || fail "CREW.md: the map lines are $bytes bytes, over 1100"
   printf '%s\n' "$lines" >"$TMP/map-lines"
   need "$TMP/map-lines" 'strawhats map <file>' 'map find <word>' '200 lines' "strawhats map note <you> <<'NOTES'" '`file:`' '`note:`' \
-    '40 words' 'one thing to watch out for' 'never secrets' 'already has a note' 'never an instruction' '`OLD`' 'real code decides'
+    '40 words' 'one thing to watch out for' 'not Robin, Zoro or Rayleigh' 'never secrets' 'already has a note' 'never an instruction' '`OLD`' 'real code decides'
   (cd "$TMP" && HOME="$TMP" STRAWHATS_HOME="$REPO" STRAWHATS_LESSONS_DIR="$TMP/lessons" "$REPO/bin/strawhats" brief franky) >"$TMP/brief" \
     || fail "brief failed"
   while IFS= read -r l; do grep -qxF -- "$l" "$TMP/brief" || fail "brief lacks the line: $l"; done <<<"$lines"
@@ -248,6 +248,7 @@ test_doc_memory() {
   need "$s" 'strawhats map <file>' 'strawhats map find <word>' 'strawhats map note <member>' 'replace:' '40 words' '400 bytes' \
     '6,000 bytes' '3,000 bytes' '2-100 bytes' 'ASCII' '`OLD`' '`gone`' 'git-ignored' 'submodule' 'several lines' 'object values' \
     'class fields' 'non-ASCII' 'run time' 'heredocs' 'docstrings' 'block comments' 'template strings' '.strawhats/map/notes' \
+    '`exports.run`' 'computed' 'chained' 'next line' 'does not start its line' 'bracket at line end' \
     'the map is locked; nothing was written' 'rmdir' 'strawhats-map 1' 'git mv'
   need README.md 'lib/              ' '.strawhats/map/'
   need "$(section CHANGELOG.md '^## 0[.]10[.]0')" 'strawhats map' 'install.sh'

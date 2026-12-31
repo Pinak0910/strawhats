@@ -224,7 +224,7 @@ What it cannot see: changes to git-ignored files, edits hidden with `git update-
 
 ## Code memory
 
-`strawhats map` lets a member learn what a file does without reading all of it. A script lists the functions on each call, so the list is never stale; only crewmates' notes are stored. It uses Bash, git and standard text tools, and no model tokens.
+`strawhats map` lets a member learn what a file does without reading all of it. A script lists the functions (also ones assigned to a property, by dotted name such as `exports.run`) on each call, so the list is never stale; only crewmates' notes are stored. It uses Bash, git and standard text tools, and no model tokens.
 
 | Command | What it prints |
 |---|---|
@@ -256,8 +256,8 @@ One writer at a time: if you see `the map is locked; nothing was written` and no
 
 The function list comes from simple patterns, so the code decides:
 
-- Missed: methods with a signature over several lines, functions as object values or class fields, non-ASCII names, names made at run time, and lines over 1,000 bytes.
-- Wrongly listed: code inside heredocs, docstrings, block comments, template strings and quoted scripts (awk inside a shell file).
+- Missed: methods with a signature over several lines, functions as object values or class fields, non-ASCII names, names made at run time, lines over 1,000 bytes, computed (`a[x] =`) and chained (`a = b = function`) assignments, all but the first name of `const a = …, b = …`, a value that starts on the next line or inside an extra `(`, a property with a bare `(` at line end, a destructured parameter whose type opens on the same line, and a Bash function that does not start its line.
+- Wrongly listed: code inside heredocs, docstrings, block comments, template strings and quoted scripts (awk inside a shell file). Also a value that only opens a bracket at line end (`const ok = (`, `const x = ({`).
 
 ## Safety rails
 
