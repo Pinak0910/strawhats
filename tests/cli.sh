@@ -493,6 +493,31 @@ test_brief_lessons_normal_journal_drops_nothing() {
     run "$SH" brief "$m"; assert_has les-local; assert_lacks "other lines not shown"
   done
 }
+# Franky 1: a dropped lesson must not take uncounted text with it
+test_brief_lessons_text_under_an_unprinted_lesson_is_counted() {
+  brief_repo
+  { printf -- '- a1\n  indented-a1\n## head\nplain\n1. numbered\n'; printf -- '- a%s\n' 2 3 4 5 6 7; } > "$SD/lessons.md"
+  run "$SH" brief franky; assert_rc 0; assert_lacks "- a2"; assert_has "- a3"
+  assert_has "(2 older not shown: $SD/lessons.md)"; assert_has "(3 other lines not shown: $SD/lessons.md)"
+}
+# Franky 2: only "### Slice" headings are slices
+test_brief_unclosed_fence_name_in_a_non_slice_heading() {
+  brief_repo; two_slices '```' '```'
+  sed -i 's/^## Slices$/### Notes (Usopp)\n## Slices/' "$SD/PLAN.md"
+  plan_has_all
+}
+test_brief_non_slice_heading_with_a_name_is_not_cut() {
+  brief_repo; two_slices 'x' 'x'
+  sed -i 's/^### Interface$/### Interface (Franky)/' "$SD/PLAN.md"
+  run "$SH" brief usopp; assert_rc 0; assert_has shared-contract; assert_has usopp-work; assert_lacks franky-work
+}
+# Franky 3: a backslash in the project path is not an escape
+test_brief_prints_paths_with_backslashes_unchanged() {
+  local TMP="$TMP/"'a\nb'; mkdir -p "$TMP"
+  brief_repo; printf 'plain-one\n' > "$SD/lessons.md"; "$SH" say zoro usopp "hidden-one"
+  run "$SH" brief franky; assert_rc 0
+  assert_has "(1 other lines not shown: $SD/lessons.md)"; assert_has "(1 entries between others not shown) all: $SD/DISCUSSION.md"
+}
 test_brief_talk_shows_every_decision_and_hand_text() {
   brief_repo
   "$SH" say zoro usopp "hidden-one"

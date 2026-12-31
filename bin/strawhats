@@ -456,9 +456,11 @@ brief_charter() {
   printf '# Charter rules (from %s; sections left out: %s)\n%s' "$ROOT/CREW.md" "$left" "$out"
 }
 # brief_lessons <n> <how to read all>: the newest n "- " or "* " lessons on stdin, plus the newest est/actual line (ETAs
-# need it); any other line that isn't shown is counted, except the journal's own title and intro
+# need it); any other line that isn't shown is counted, unindented text under a lesson that isn't shown included, except
+# the journal's own title and intro. Paths reach awk through ENVIRON: -v would expand backslashes in them
 brief_lessons() {
-  awk -v n="$1" -v all="$2" '
+  BRIEF_ALL="$2" awk -v n="$1" '
+    BEGIN { all = ENVIRON["BRIEF_ALL"] }
     /^[-*] / { item[++c] = $0; if (/est\/actual/) eta = c; next }
     !NF || /^# .*journal$/ || /^# Local lessons/ || /^Lessons from past voyages\./ || /^Format: `- / { next }
     /^#/ || !c { other++; next }
@@ -467,6 +469,11 @@ brief_lessons() {
       if (!c) print "none"
       from = c - n + 1; if (from < 1) from = 1
       if (eta && eta < from) { print item[eta]; shown = 1 }
+      for (i = 1; i < from; i++) {
+        if (i == eta) continue
+        k = split(item[i], part, "\n")
+        for (j = 2; j <= k; j++) if (part[j] !~ /^[ \t]/) other++
+      }
       for (i = from; i <= c; i++) print item[i]
       left = from - 1 - shown; if (left > 0) printf "(%d older not shown: %s)\n", left, all
       if (other) printf "(%d other lines not shown: %s)\n", other, all
@@ -476,7 +483,7 @@ brief_lessons() {
 # If a code fence could make the cut wrong (never closed, or a heading he needs is only inside one), nothing is cut.
 brief_plan() {
   local own=0
-  if (( ! $2 )) && grep -qiE "^###.*\($1\)" "$SD/PLAN.md"; then own=1; fi
+  if (( ! $2 )) && grep -qiE "^### +slice.*\($1\)" "$SD/PLAN.md"; then own=1; fi
   awk -v me="($1)" -v own="$own" -v full="strawhats brief $1 --full" '
     function seen(k) { if (fch == "") out[k] = 1; else quoted[k] = 1 }
     { line[NR] = $0; low = tolower($0) }
@@ -489,7 +496,7 @@ brief_plan() {
       next
     }
     /^##?#? / { if (fch == "") head[NR] = 1 }
-    /^### / && index(low, me) { seen("mine") }
+    low ~ /^### +slice/ && index(low, me) { seen("mine") }
     low ~ /^## +acceptance/ { seen("acc") }
     low ~ /^### +interface/ { seen("iface") }
     END {
@@ -503,7 +510,7 @@ brief_plan() {
       for (i = 1; i <= NR; i++) {
         $0 = line[i]; low = tolower($0)
         if (head[i]) {
-          cut = (own && /^### / && low ~ /\((franky|usopp|chopper)\)/ && !index(low, me))
+          cut = (own && low ~ /^### +slice/ && low ~ /\((franky|usopp|chopper)\)/ && !index(low, me))
           if (cut) { print; print "(not your slice: cut; read it with: " full ")"; continue }
         }
         if (cut && !/^[-* \t]*Owns:/) continue
@@ -514,9 +521,9 @@ brief_plan() {
 # brief_talk <member>: DISCUSSION.md "say" entries to him, to all or from him, every DECISION and all hand-written text.
 # A "say" entry ends at its sender's signature; one that never got it is shown, as it may hold hand-written text.
 brief_talk() {
-  awk -v me="$1" -v all="$SD/DISCUSSION.md" '
+  BRIEF_ALL="$SD/DISCUSSION.md" awk -v me="$1" '
     function flush() { if (body != "") { if (show || said != "") printf "%s", body; else hidden++ } body = ""; show = 1; said = "" }
-    BEGIN { show = 1 }
+    BEGIN { show = 1; all = ENVIRON["BRIEF_ALL"] }
     /^\*\*[A-Za-z]+ → [A-Za-z]+\*\* `/ {
       flush(); h = $0; sub(/\*\* `.*/, "", h); sub(/^\*\*/, "", h)
       split(h, w, " → "); said = w[1]; show = (tolower(w[1]) == me || tolower(w[2]) == me || tolower(w[2]) == "all")
