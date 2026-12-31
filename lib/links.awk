@@ -249,10 +249,10 @@ function spans(   d, e, i, k, s, t, ind, a, b, first, last, limit, x, nopen, sta
   if (lang == "sh") {
     for (d = 1; d <= nd_[path]; d++) {
       i = FROM[d]; s = L[i]
-      # a definition inside a quoted program or a heredoc ends no later than the string does
-      if (ms[i]) { for (k = i; k < n && ms[k + 1]; k++); TO[d] = ENC[d] = k; SURETO[d] = i; continue }
       t = s; sub(/[ \t]#.*$/, "", t); t = rtrim(t); x = t; a = gsub(/\{/, "", x); b = gsub(/\}/, "", x)
       if (a == b && (t ~ /\)[ \t]*\{.*\}[ \t;]*$/ || t ~ /^[ \t]*function[ \t].*\{.*\}$/)) { TO[d] = SURETO[d] = ENC[d] = i; continue }
+      # a definition inside a quoted program or a heredoc ends no later than the string does
+      if (ms[i]) { for (k = i; k < n && ms[k + 1]; k++); TO[d] = ENC[d] = k; SURETO[d] = i; continue }
       limit = n + 1
       for (e = 1; e <= nd_[path]; e++) if (FROM[e] > i && IND[e] <= IND[d] && FROM[e] < limit) limit = FROM[e]
       first = last = 0
@@ -398,6 +398,7 @@ function sure_sh(i, p, name,   s, pre, a, b, rest, q, c, x, sub_, prev) {
   s = L[i]; pre = substr(s, 1, p - 1); a = substr(s, p + length(name), 1); rest = ltrim(substr(s, p + length(name)))
   if (index(pre, " #") || (pre ~ /\$\{[^}]*$/ && pre !~ /\$\([^}]*$/)) return 0
   sub_ = pre ~ /\$\($/
+  if (case_pattern(i, pre, substr(s, p + length(name)))) return 0
   if (a != "" && a !~ /[ \t;&<>]/ && !(a == ")" && sub_)) return 0
   if (substr(rest, 1, 1) ~ /[(=]/ || (substr(rest, 1, 1) == ")" && !sub_)) return 0
   # quotes before the name must pair up, counted again from a $( that is not itself inside single quotes
@@ -418,6 +419,19 @@ function sure_sh(i, p, name,   s, pre, a, b, rest, q, c, x, sub_, prev) {
   while (sub(/(^|[ \t;|&({)])(!|then|do|else|if|elif|while|until)$/, "&", pre)) {
     match(pre, /(!|then|do|else|if|elif|while|until)$/); pre = rtrim(substr(pre, 1, RSTART - 1))
     if (pre == "" || pre ~ /[;|&({)]$/) return 1
+  }
+  return 0
+}
+# may "name |" be the start of a case pattern? rest: what follows the name, continued lines joined
+function case_pattern(i, pre, rest,   k, j, c, depth) {
+  for (k = i; rest ~ /\\$/ && k < n; ) { sub(/\\$/, "", rest); rest = rest L[++k] }
+  if (ltrim(rest) !~ /^\|([^|]|$)/) return 0
+  if (pre ~ /(^|[^$])\([ \t]*$/) return 1
+  rest = pre rest
+  for (j = 1; j <= length(rest); j++) {
+    c = substr(rest, j, 1)
+    if (c == "(") depth++
+    else if (c == ")" && --depth < 0) return 1
   }
   return 0
 }
@@ -444,6 +458,8 @@ function read_jsx(   i, j, k, len, s, c, rest, pre, from) {
   jn = 0
   for (i = 1; i <= n; i++) {
     s = L[i]; JT[i] = ""
+    # "//" is text on the page when it may stand inside an element
+    if (com[i] && in_text() && ltrim(s) ~ /^\/\//) com[i] = 0
     if (com[i]) continue
     from = in_text() ? 1 : 0; len = length(s)
     for (j = 1; j <= len; j++) {
@@ -520,7 +536,13 @@ function sure_pj(i, p, name,   s, pre, a, b, c, dp, dl, text) {
   if (lang == "py" && text !~ /^(async[ \t]+)?(def|class)[ \t]/) return 0
   if (lang == "js" && text !~ /(^|[^A-Za-z0-9_$.])(function|const|let|var|class)([ \t*]|$)/) return 0
   if (dp != path) return indent_of(text) == 0 && (name in GOOD)
-  return 1
+  return indent_of(text) == 0 || held(i, dl)
+}
+# is line i inside the function that holds this file's definition at line dl, and not left of it?
+function held(i, dl,   d, h, ind) {
+  ind = indent_of(L[dl])
+  for (d = 1; d <= nd_[path]; d++) if (FROM[d] < dl && dl <= TO[d] && IND[d] < ind) h = d
+  return h && FROM[h] <= i && i <= TO[h] && indent_of(L[i]) >= ind && L[FROM[h]] !~ /(^|[^A-Za-z0-9_$.])class[ \t]/
 }
 # S sure, M maybe, V shell variable, C comment
 function classify(i, p, name,   s, a, b, bb, var) {

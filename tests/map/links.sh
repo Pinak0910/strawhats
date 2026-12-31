@@ -666,3 +666,45 @@ test_links_quoted_program_ends() {
 caller^maybe^./a.sh^4^f^say
 caller^sure^./a.sh^7^(top level)^say' ./a.sh
 }
+
+# a spaced case pattern is not a call, on one line or split over two
+test_links_case_pattern() {
+  links_dir
+  printf 'start() { :; }\ncase $1 in\n  start | stop) : ;;\n  a | start | b) : ;;\n  (start | c) : ;;\n  start |\\\n  d) : ;;\n  start \\\n  | e) : ;;\nesac\nx=$(start | sort)\n' > a.sh
+  links start '
+caller^maybe^./a.sh^3^(top level)^start | stop) : ;;
+caller^maybe^./a.sh^4^(top level)^a | start | b) : ;;
+caller^maybe^./a.sh^5^(top level)^(start | c) : ;;
+caller^maybe^./a.sh^6^(top level)^start |\
+caller^maybe^./a.sh^8^(top level)^start \
+caller^sure^./a.sh^11^(top level)^x=$(start | sort)' ./a.sh
+}
+
+# a nested definition is sure only inside the function that holds it (Python: never)
+test_links_nested_definition() {
+  links_dir
+  printf 'function outer() {\n  const focus = () => 1\n  focus()\n}\nexport function other() {\n  focus()\n}\n' > a.js
+  links focus '
+caller^sure^./a.js^3^outer^focus()
+caller^maybe^./a.js^6^other^focus()' ./a.js
+  printf 'def outer():\n    def near():\n        pass\n    near()\ndef other():\n    near()\n' > b.py
+  links near '
+caller^maybe^./b.py^4^outer^near()
+caller^maybe^./b.py^6^other^near()' ./b.py
+}
+
+# "//" inside a JSX element is text on the page, so its braces are code
+test_links_jsx_slash_text() {
+  links_dir
+  printf 'function save() {}\n// save()\nexport const A = () => (\n  <code>\n    // {save()}\n  </code>\n)\n' > a.jsx
+  links save '
+caller^maybe^./a.jsx^5^A^// {save()}
+skip^comment^./a.jsx^1' ./a.jsx
+}
+
+# a one-line function in a quoted program closes on its own line
+test_links_quoted_one_liner() {
+  links_dir
+  printf "say() { :; }\nawk '\nfunction f(x) { return x }\n{ say }\n' x\n" > a.sh
+  links say 'caller^maybe^./a.sh^4^(top level)^{ say }' ./a.sh
+}
