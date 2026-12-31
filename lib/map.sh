@@ -1,0 +1,395 @@
+# strawhats map: the crew's code memory. Sourced by bin/strawhats for `map` only; needs die, in_git, member, exclude_crew.
+# Only notes are stored, append-only, in <main checkout>/.strawhats/map/notes:
+#   strawhats-map 1
+#   epoch TAB hash TAB member TAB path TAB note TAB reason
+# A note belongs to the exact bytes of a file (git hash-object), so it never looks current once the file changed.
+# Note text and the search word reach awk through ENVIRON only.
+
+MAP_FORMAT=1
+MAP_LIMIT=6000      # bytes: the function list, and the index
+FIND_LIMIT=3000     # bytes: names and notes, each
+CTL=$'[\001-\037\177]'
+C1=$'\xc2['$'\x80'$'-\x9f'']'
+MAP_LIB="${BASH_SOURCE[0]%/*}"
+
+# shared awk: cleaning, the row parser, and size-capped output
+MAP_AWK='
+function ctl(s) { return s ~ /[\001-\037\177]/ || s ~ /\302[\200-\237]/ }
+function cut(s, max,   rest) {                  # at most max bytes, never inside a UTF-8 character
+  if (length(s) <= max) return s
+  rest = substr(s, max + 1, 1); s = substr(s, 1, max)
+  if (rest ~ /[\200-\277]/) sub(/[\300-\377][\200-\277]*$/, "", s)
+  return s
+}
+function clean(s,   w, n, i, out) {             # stored text again: the file may be edited by hand
+  gsub(/\302[\200-\237]/, "", s); gsub(/[\001-\037\177]/, "", s)
+  n = split(s, w, " "); if (n > 40) n = 40
+  for (i = 1; i <= n; i++) out = out (i > 1 ? " " : "") w[i]
+  return cut(out, 400)
+}
+function row(   f, n) {                          # sets E H M P T from one stored row, or counts it as damaged
+  n = split($0, f, "\t")
+  if (n == 6 && f[1] ~ /^[0-9]+$/ && length(f[1]) <= 11 && f[2] ~ /^[0-9a-f]+$/ && (length(f[2]) == 40 || length(f[2]) == 64) \
+      && f[3] ~ /^[a-z]+$/ && length(f[3]) <= 20 && f[4] != "" && f[4] !~ /^\// && ("/" f[4] "/") !~ /\/\.\.\// && !ctl(f[4])) {
+    T = clean(f[5])
+    if (T != "") { E = f[1]; H = f[2]; M = f[3]; P = f[4]; return 1 }
+  }
+  damaged++; return 0
+}
+function put(group, line) { rows[group, ++total[group]] = line }
+function show(group, limit,   i, used) {        # prints whole lines while they fit; returns how many are left out
+  for (i = 1; i <= total[group]; i++) {
+    used += length(rows[group, i]) + 1
+    if (used > limit) break
+    print rows[group, i]
+  }
+  return total[group] - i + 1
+}'
+
+# ---------- context ----------
+map_ctx() {
+  in_git || die "not inside a git repository"
+  MAP_COMMON="$(git rev-parse --path-format=absolute --git-common-dir)"
+  # elsewhere (submodule, bare, separate git dir) the shared folder would land inside git's own files
+  [[ "${MAP_COMMON##*/}" == .git ]] || die "no code map in a submodule, a bare repository or a separate git dir (git folder: $MAP_COMMON)"
+  MAP_MAIN="${MAP_COMMON%/.git}"
+  MAP_DIR="$MAP_MAIN/.strawhats/map"; NOTES="$MAP_DIR/notes"
+  TOP="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not inside a worktree"
+}
+
+# map_format: sets MAP_BAD to why the notes file cannot be used, empty when it can (or does not exist yet)
+map_format() {
+  local first=""
+  MAP_BAD=""
+  [[ -e "$NOTES" || -L "$NOTES" ]] || return 0
+  if [[ -f "$NOTES" && -r "$NOTES" ]]; then IFS= read -r first < "$NOTES" || true; fi
+  [[ "$first" != "strawhats-map $MAP_FORMAT" ]] || return 0
+  if [[ "$first" =~ ^strawhats-map\ ([0-9]+)$ ]] && (( 10#${BASH_REMATCH[1]} > MAP_FORMAT )); then
+    MAP_BAD="map format ${BASH_REMATCH[1]} is newer than this strawhats: update it"
+  else
+    MAP_BAD="the first line of $NOTES is not 'strawhats-map <number>'"
+  fi
+}
+map_notes() { [[ -f "$NOTES" ]] && echo "$NOTES" || echo /dev/null; }
+
+# ---------- files ----------
+has_ctl() { [[ "$1" == *$CTL* || "$1" == *$C1* ]]; }
+
+# map_resolve <path>: sets FTOP (its worktree) and FREL; or returns 1 with ERR
+map_resolve() {
+  local p="$1" dir=. base abs common rc=0
+  ERR=""; base="$p"
+  [[ -n "$p" ]] || { ERR="empty file path"; return 1; }
+  has_ctl "$p" && { ERR="control characters in the path"; return 1; }
+  [[ ! -L "$p" ]] || { ERR="$p: is a symlink (name the file it points to)"; return 1; }
+  [[ -e "$p" ]] || { ERR="$p: no such file (notes on missing files: strawhats map)"; return 1; }
+  [[ -f "$p" ]] || { ERR="$p: not a regular file"; return 1; }
+  [[ -r "$p" ]] || { ERR="$p: not readable"; return 1; }
+  if [[ "$p" == */* ]]; then dir="${p%/*}"; base="${p##*/}"; dir="${dir:-/}"; fi
+  [[ "$dir" == /* ]] || dir="./$dir"
+  # resolves symlinked folders; the trailing dot keeps a newline at the end of a folder name
+  abs="$(cd -P -- "$dir" 2>/dev/null && pwd -P && echo .)" || { ERR="$p: cannot enter its folder"; return 1; }
+  abs="${abs%$'\n.'}"
+  has_ctl "$abs" && { ERR="control characters in the path"; return 1; }
+  common="$(git -C "$abs" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || common=""
+  [[ "$common" == "$MAP_COMMON" ]] || { ERR="$p: not in this repository"; return 1; }
+  FTOP="$(git -C "$abs" rev-parse --show-toplevel 2>/dev/null)" || { ERR="$p: not in a worktree"; return 1; }
+  [[ "$abs/" == "$FTOP/"* ]] || { ERR="$p: not in a worktree"; return 1; }
+  FREL="$abs/$base"; FREL="${FREL#"$FTOP"/}"
+  git -C "$FTOP" check-ignore -q -- "./$FREL" 2>/dev/null || rc=$?
+  case "$rc" in
+    0) ERR="$p: git ignores it"; return 1;;
+    1) return 0;;
+    *) ERR="$p: git cannot tell whether it is ignored"; return 1;;
+  esac
+}
+file_hash() { git -C "$FTOP" hash-object --no-filters -- "./$FREL"; }
+
+# map_keep: NUL paths relative to the current folder (a worktree top) -> "./path" lines of the ones safe to read:
+# no control characters (a newline would forge a second path), regular, readable, not a symlink, and no folder
+# on the way that is a symlink or another repository
+map_keep() {
+  local p d
+  tr '\n\0' '\001\n' | while IFS= read -r p; do
+    [[ -n "$p" && -f "$p" && ! -L "$p" && -r "$p" ]] || continue
+    has_ctl "$p" && continue
+    d="$p"
+    while [[ "$d" == */* ]]; do
+      d="${d%/*}"
+      [[ ! -L "$d" && ! -e "$d/.git" ]] || continue 2
+    done
+    printf './%s\n' "$p"
+  done
+}
+
+# drop_ignored: "./path" lines -> the ones git does not ignore
+drop_ignored() {
+  local list ignored rc=0 p
+  list="$(cat)"; [[ -n "$list" ]] || return 0
+  ignored="$(printf '%s\n' "$list" | tr '\n' '\0' | git check-ignore -z --stdin 2>/dev/null | tr '\0' '\n')" || rc=$?
+  if (( rc > 1 )); then     # one odd path fails the whole batch: ask one by one, refusing what errs
+    printf '%s\n' "$list" | while IFS= read -r p; do
+      rc=0; git check-ignore -q -- "$p" 2>/dev/null || rc=$?
+      (( rc != 1 )) || printf '%s\n' "$p"
+    done
+  else
+    printf '%s\n' "$list" | grep -vxF -f <(printf '%s\n' "$ignored") || true
+  fi
+}
+
+# map_resolved: how the notes apply to this worktree. Lines "rank TAB state TAB path TAB copies TAB note", sorted:
+# one per current version, then OLD, then gone; "9 TAB damaged TAB n" when rows were skipped
+map_resolved() (
+  cd "$TOP" || exit 1
+  notes="$(map_notes)"
+  list="$({
+      awk "$MAP_AWK"' FNR > 1 && row() { print P }' "$notes" | tr '\n' '\0'
+      git ls-files -s -z | tr '\n\0' '\001\n' | awk "$MAP_AWK"'
+        FILENAME != "-" { if (FNR > 1 && row()) noted[H]; next }
+        { tab = index($0, "\t"); split($0, a, " "); if (a[2] in noted) print substr($0, tab + 1) }' "$notes" - | tr '\n' '\0'
+    } | map_keep | sort -u | drop_ignored)"
+  hashes=""
+  [[ -z "$list" ]] || hashes="$(printf '%s\n' "$list" | git hash-object --no-filters --stdin-paths)"
+  paste <(printf '%s\n' "$list") <(printf '%s\n' "$hashes") | awk "$MAP_AWK"'
+    FILENAME != "-" {
+      if (FNR > 1 && row()) { if (!(P in last)) noted[++nn] = P; last[P] = H; ptext[P] = T; htext[H] = T; hpath[H] = P }
+      next
+    }
+    split($0, a, "\t") == 2 {
+      q = substr(a[1], 3); h = a[2]; have[q]
+      if (h in htext) {
+        if (!(h in first)) { first[h] = q; seen[++ns] = h }
+        copies[h]++
+        if (q == hpath[h]) own[h] = q
+      } else if (q in last) print "2\tOLD\t" q "\t0\t" ptext[q]
+    }
+    END {
+      for (i = 1; i <= ns; i++) { h = seen[i]; print "1\tcurrent\t" ((h in own) ? own[h] : first[h]) "\t" copies[h] - 1 "\t" htext[h] }
+      for (i = 1; i <= nn; i++) { q = noted[i]; if (!(q in have) && !(last[q] in first)) print "3\tgone\t" q "\t0\t" ptext[q] }
+      if (damaged) print "9\tdamaged\t" damaged
+    }' "$notes" - | sort -t $'\t' -k1,1 -k3,3
+)
+
+# ---------- commands ----------
+map_index() {
+  map_format
+  if [[ -n "$MAP_BAD" ]]; then echo "note: not readable ($MAP_BAD)"; return 0; fi
+  local out
+  out="$(map_resolved)"
+  printf '%s\n' "$out" | LIMIT="$MAP_LIMIT" awk -F '\t' "$MAP_AWK"'
+    $2 == "damaged" { bad = $3; next }
+    NF >= 5 { count[$2]++; put("all", $2 " " $3 ($4 > 0 ? " (+" $4 " same contents)" : "") ": " $5) }
+    END {
+      if (!total["all"]) print "map: empty (normal: notes are added while working)"
+      else {
+        printf "map: %d current, %d OLD, %d gone (file not in this worktree)\n", count["current"], count["OLD"], count["gone"]
+        left = show("all", ENVIRON["LIMIT"] - 300)
+        if (left > 0) print "cut: " left " more notes (see them with: strawhats map find <word>, or strawhats map <file>)"
+      }
+      if (bad) print bad " damaged rows skipped"
+    }'
+}
+
+map_file() {
+  map_resolve "$1" || die "$ERR"
+  local abs="$FTOP/$FREL" bytes lines hit="" state="" epoch who path text date="" from="" scan
+  bytes=$(( $(wc -c < "$abs") ))
+  lines="$(awk 'END { print NR }' < "$abs")"
+  echo "file: $FREL ($bytes bytes, $lines lines)"
+  map_format
+  if [[ -n "$MAP_BAD" ]]; then
+    echo "note: not readable ($MAP_BAD)"
+  else
+    hit="$(H_NOW="$(file_hash)" P_NOW="$FREL" awk "$MAP_AWK"'
+      FNR > 1 && row() {
+        if (H "" == ENVIRON["H_NOW"]) cur = E "\t" M "\t" P "\t" T
+        if (P "" == ENVIRON["P_NOW"]) old = E "\t" M "\t" P "\t" T
+      }
+      END { if (cur != "") print "current\t" cur; else if (old != "") print "OLD\t" old }' "$(map_notes)")"
+    if [[ -z "$hit" ]]; then
+      echo "note: none"
+    else
+      IFS=$'\t' read -r state epoch who path text <<< "$hit"
+      date="$(date -d "@$epoch" +%F 2>/dev/null || date -r "$epoch" +%F 2>/dev/null || echo "unknown date")"
+      [[ "$path" == "$FREL" ]] || from=", written for $path"      # never for OLD: that row is found by path
+      if [[ "$state" == current ]]; then echo "note (current, $who $date$from): $text"
+      else echo "note (OLD, $who $date, the file changed since): $text"; fi
+    fi
+  fi
+  scan="$(awk -f "$MAP_LIB/scan.awk" "$abs")" || die "could not list the functions of $FREL"
+  printf '%s\n' "$scan" | LIMIT="$MAP_LIMIT" awk -F '\t' "$MAP_AWK"'
+    NF < 3 { next }
+    $2 == 0 { lang = $3; next }
+    { put("fn", $2 " " cut($3, 80)); at[total["fn"]] = $2 }
+    END {
+      if (lang == "") { print "functions: not listed for this file type"; exit }
+      print "functions (" lang ", " total["fn"] + 0 "):"
+      left = show("fn", ENVIRON["LIMIT"] - 200)
+      if (left > 0) print "cut: " left " more functions, from line " at[total["fn"] - left + 1] " on (read the file from there, or: strawhats map find <word>)"
+    }'
+}
+
+map_find() {
+  local word="$1" piece found="" names="" notes=""
+  (( ${#word} >= 2 && ${#word} <= 100 )) || die "search word must be 2 to 100 bytes (this one is ${#word})"
+  has_ctl "$word" && die "control characters in the search word"
+  map_format
+  # git grep only narrows the files: the last identifier in the word ("Store.Get" -> Get), then names are matched here
+  if [[ "$word" =~ ([A-Za-z0-9_\$]+)[^A-Za-z0-9_\$]*$ ]]; then piece="${BASH_REMATCH[1]}"; else piece="$word"; fi
+  found="$(
+    cd "$TOP" || exit 1
+    { git grep -l -z -i -F -I --no-color --untracked --no-recurse-submodules -e "$piece" || [[ $? == 1 ]]; } \
+      | map_keep | tr '\n' '\0' | xargs -0 awk -f "$MAP_LIB/scan.awk"
+  )" || die "search failed"
+  names="$(printf '%s\n' "$found" | W="$word" LIMIT="$FIND_LIMIT" awk -F '\t' "$MAP_AWK"'
+    BEGIN { w = tolower(ENVIRON["W"]) }
+    NF >= 3 && $2 != 0 && index(tolower($3), w) { put("n", substr($1, 3) ":" $2 " " cut($3, 80)) }
+    END {
+      left = show("n", ENVIRON["LIMIT"] - 100)
+      if (left > 0) print "cut: " left " more names (use a longer or more exact word)"
+    }')"
+  if [[ -n "$MAP_BAD" ]]; then
+    notes="note: not readable ($MAP_BAD)"
+  else
+    notes="$(map_resolved)"
+    notes="$(printf '%s\n' "$notes" | W="$word" LIMIT="$FIND_LIMIT" awk -F '\t' "$MAP_AWK"'
+      BEGIN { w = tolower(ENVIRON["W"]) }
+      NF >= 5 && (index(tolower($3), w) || index(tolower($5), w)) { put("t", "note (" $2 ") " $3 ": " $5) }
+      END {
+        left = show("t", ENVIRON["LIMIT"] - 100)
+        if (left > 0) print "cut: " left " more notes (use a longer or more exact word)"
+      }')"
+  fi
+  [[ -z "$names" ]] || printf '%s\n' "$names"
+  [[ -z "$notes" ]] || printf '%s\n' "$notes"
+  [[ -n "$names" || ( -n "$notes" && -z "$MAP_BAD" ) ]] || echo "nothing found"
+}
+
+# ---------- writing ----------
+# note_clean <text>: sets CLEAN (single spaces), or ERR with the measured size
+note_clean() {
+  local t="${1//$'\t'/ }" w=()
+  ERR=""
+  read -r -a w <<< "$t" || true
+  CLEAN="${w[*]-}"
+  if has_ctl "$CLEAN"; then ERR="has control characters"
+  elif (( ${#w[@]} == 0 )); then ERR="is empty"
+  elif (( ${#w[@]} > 40 )); then ERR="has ${#w[@]} words (at most 40)"
+  elif (( ${#CLEAN} > 400 )); then ERR="has ${#CLEAN} bytes (at most 400)"
+  fi
+  [[ -z "$ERR" ]]
+}
+
+# map_lock: one writer at a time, never broken automatically. The lock is a file made by bash itself with
+# noclobber (an exclusive create): not `mkdir`, which lets two callers both succeed with uutils coreutils
+map_lock() {
+  local lock="$MAP_DIR/lock" i=0 stop=0
+  # until the lock is held and its cleanup set, a signal is only recorded: no gap in which it leaves the lock behind
+  trap 'stop=129' HUP; trap 'stop=130' INT; trap 'stop=143' TERM
+  set -C
+  until { true > "$lock"; } 2>/dev/null; do     # no subshell: it could outlive a killed writer and still lock
+    (( ! stop )) || exit "$stop"
+    if (( ++i > 50 )); then
+      [[ -e "$lock" ]] || die "cannot create $lock; nothing was written"
+      die "the map is locked; nothing was written. If no strawhats map is running: rm '$lock'"
+    fi
+    sleep 0.1
+  done
+  # only now, holding it: a refused writer must never remove another writer's lock
+  MAP_TMP="$NOTES.tmp"; MAP_LOCK="$lock"
+  trap 'rm -f "$MAP_TMP" "$MAP_LOCK"' EXIT
+  set +C
+  trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
+  (( ! stop )) || exit "$stop"
+}
+
+map_note() {
+  local who line n=0 i=-1 errors=() paths=() starts=() texts=() reasons=()
+  who="$(member "$1")"
+  [[ ! -t 0 ]] || die "notes are read from stdin: strawhats map note $who <<'NOTES' ... NOTES"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    n=$((n + 1)); line="${line%$'\r'}"
+    [[ ! "$line" =~ ^[[:space:]]*$ ]] || continue
+    case "$line" in
+      "file: "*) i=$((i + 1)); paths[i]="${line#file: }"; starts[i]=$n; texts[i]=""; reasons[i]="";;
+      "note: "*|"replace: "*)
+        if (( i < 0 )); then errors+=("line $n: ${line%%:*}: before any file:"); continue; fi
+        # "=" marks a line as seen, so an empty value is not a missing one
+        if [[ "$line" == note:* ]]; then
+          [[ -z "${texts[i]}" ]] || errors+=("line $n: a second note: for this file (a note is one line)")
+          texts[i]="=${line#note: }"
+        else
+          [[ -z "${reasons[i]}" ]] || errors+=("line $n: a second replace: for this file")
+          reasons[i]="=${line#replace: }"
+        fi;;
+      *) errors+=("line $n: not a file:, note: or replace: line (a note is one line)");;
+    esac
+  done
+  (( i >= 0 || ${#errors[@]} )) || die "no notes on stdin (lines: file: <path>, note: <text>)"
+
+  local k hashes=() rels=() seen=" " text reason
+  for (( k = 0; k <= i; k++ )); do
+    hashes[k]=""; rels[k]=""; text="${texts[k]}"; reason="${reasons[k]}"
+    # before any message that repeats the path: it must not reach the terminal raw
+    if has_ctl "${paths[k]}"; then errors+=("line ${starts[k]}: control characters in the path"); continue; fi
+    if [[ -z "$text" ]]; then errors+=("${paths[k]}: no note: line (file: on line ${starts[k]})")
+    elif note_clean "${text#=}"; then texts[k]="$CLEAN"
+    else errors+=("${paths[k]}: the note $ERR"); fi
+    if [[ -z "$reason" ]]; then reasons[k]="-"
+    elif note_clean "${reason#=}"; then reasons[k]="$CLEAN"
+    else errors+=("${paths[k]}: the replace: reason $ERR"); fi
+    if ! map_resolve "${paths[k]}"; then errors+=("$ERR"); continue; fi
+    rels[k]="$FREL"; hashes[k]="$(file_hash)"
+    [[ "$seen" != *" ${hashes[k]} "* ]] || errors+=("${paths[k]}: the same contents twice in one call (one note per version)")
+    seen+="${hashes[k]} "
+  done
+
+  # first, so that the lock and the temp file never show in git
+  mkdir -p "$MAP_MAIN/.git/info"
+  exclude_crew "$MAP_MAIN"
+  mkdir -p "$MAP_DIR" || die "cannot create $MAP_DIR"
+  [[ -w "$MAP_DIR" ]] || die "cannot write to $MAP_DIR"
+  map_lock
+  map_format
+  [[ -z "$MAP_BAD" ]] || die "nothing was written: $MAP_BAD"
+  local cur
+  for (( k = 0; k <= i; k++ )); do
+    [[ -n "${hashes[k]}" ]] || continue
+    cur="$(H_NOW="${hashes[k]}" awk "$MAP_AWK"' FNR > 1 && row() && H "" == ENVIRON["H_NOW"] { c = M ": " T } END { print c }' "$(map_notes)")"
+    if [[ -n "$cur" && "${reasons[k]}" == - ]]; then
+      errors+=("${paths[k]}: already noted by $cur (to correct it add a line: replace: <why>)")
+    elif [[ -z "$cur" && "${reasons[k]}" != - ]]; then
+      errors+=("${paths[k]}: replace: but it has no current note")
+    fi
+  done
+  if (( ${#errors[@]} )); then
+    { echo "strawhats: nothing was written:"; printf '  %s\n' "${errors[@]}"; } >&2
+    exit 1
+  fi
+
+  rm -f "$MAP_TMP"      # a leftover link would be written through
+  if [[ -f "$NOTES" ]]; then
+    cp "$NOTES" "$MAP_TMP"
+    [[ -z "$(tail -c 1 "$MAP_TMP")" ]] || echo >> "$MAP_TMP"
+  else
+    echo "strawhats-map $MAP_FORMAT" > "$MAP_TMP"
+  fi
+  local now; now="$(date +%s)"
+  for (( k = 0; k <= i; k++ )); do
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$now" "${hashes[k]}" "$who" "${rels[k]}" "${texts[k]}" "${reasons[k]}" >> "$MAP_TMP"
+  done
+  mv -f "$MAP_TMP" "$NOTES"
+  for (( k = 0; k <= i; k++ )); do echo "noted: ${rels[k]}"; done
+}
+
+cmd_map() {
+  export LC_ALL=C          # sizes are bytes, and awk must not reinterpret file names
+  unset CDPATH
+  map_ctx
+  case "${1-}" in
+    find) (( $# == 2 )) || die "usage: strawhats map find <word>"; map_find "$2";;
+    note) (( $# == 2 )) || die "usage: strawhats map note <member>  (notes on stdin)"; map_note "$2";;
+    *)    if (( $# == 0 )); then map_index
+          else (( $# == 1 )) || die "usage: strawhats map [<file> | find <word> | note <member>]"; map_file "$1"; fi;;
+  esac
+}
