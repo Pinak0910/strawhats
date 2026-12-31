@@ -307,7 +307,7 @@ map_find() {
 # definitions, git grep narrows the files, links.awk classifies the matches, the last awk prints.
 # Limits: callers 4,000 bytes, calls 2,000, definitions 1,000; sure sorts first, so maybe is cut first
 map_calls() {
-  local name="${1#class }" w all found targets raw kept files unread notread rows="" godef isfile="" callers callees skips
+  local name="${1#class }" w all found targets raw kept files unread skipped held notread rows="" godef isfile="" callers callees skips
   [[ -n "$name" ]] && (( ${#name} <= 100 )) && ! has_ctl "$name" || die "$CALLS_USAGE"
   [[ "$name" != *.go ]] || die "map calls does not read Go: give a function name, not a file"
   # asked before leaving the caller's folder; refused below only when no function has the name
@@ -345,13 +345,20 @@ map_calls() {
   kept="$(printf '%s\n' "$raw" | tr '\n\001' '\0\n' | map_keep)" || die "search failed"
   # git grep says nothing about these, so they are named whether or not they hold the name
   unread="$(git ls-files -z --cached --others --exclude-standard | map_unread | sort -u)" || die "search failed"
+  # outside a sparse checkout there is no file to read: the index says which hold the name (all, if it cannot)
+  skipped="$(git ls-files -t -z | tr '\n\0' '\001\n' | sed -n 's/^S //p')" || die "search failed"
+  if [[ -n "$skipped" ]]; then
+    held="$({ GIT_NO_LAZY_FETCH=1 "${grep[@]}" --cached -e "$w" || [[ $? == 1 ]]; } | tr '\n\0' '\001\n')" || held="$skipped"
+    skipped="$(awk 'FILENAME == ARGV[1] { held[$0]; next } $0 in held' <(printf '%s\n' "$held") <(printf '%s\n' "$skipped"))" \
+      || die "search failed"
+  fi
   # read: safe, and in a language links.awk knows; every other file with a match is named
   files="$(awk -F '\t' 'FILENAME == ARGV[1] { if ($2 == 0) known[$1]; next } $0 in known' "$MAP_DEFS" <(printf '%s\n' "$kept"))" || die "search failed"
   notread="$(awk 'FILENAME == ARGV[1] { read[$0]; next }
     $0 != "" && !(("./" $0) in read) {
       if (++n <= 3) { p = $0; gsub(/[\001-\037\177]/, "?", p); out = out (n > 1 ? ", " : "") substr(p, 1, 80) } }
     END { if (n) print "not read: " out (n > 3 ? " (+" n - 3 " files)" : "") }' \
-    <(printf '%s\n' "$files") <(printf '%s\n%s\n' "$raw" "$unread" | awk '!seen[$0]++'))" || die "search failed"
+    <(printf '%s\n' "$files") <(printf '%s\n%s\n%s\n' "$raw" "$unread" "$skipped" | awk '!seen[$0]++'))" || die "search failed"
   [[ -z "$files" ]] \
     || rows="$(printf '%s\n' "$files" | tr '\n' '\0' | W="$w" xargs -0 awk -f "$MAP_LIB/links.awk" "$MAP_DEFS" | tr -d '\000')" \
     || die "search failed"
@@ -556,7 +563,7 @@ cmd_map() {
   # Note text must never reach a child's environment (one string over 128 KB and no program starts). A name the
   # caller exported stays exported when assigned here, local or not, so un-export every name this file assigns
   set +a
-  export -n MAP_FORMAT MAP_LIMIT FIND_LIMIT CALLS_USAGE MAP_DEFS name all targets raw kept unread notread rows godef isfile grep callers callees skips top CTL C1 MAP_LIB MAP_AWK MAP_COMMON MAP_MAIN MAP_DIR NOTES TOP \
+  export -n MAP_FORMAT MAP_LIMIT FIND_LIMIT CALLS_USAGE MAP_DEFS name all targets raw kept unread skipped held notread rows godef isfile grep callers callees skips top CTL C1 MAP_LIB MAP_AWK MAP_COMMON MAP_MAIN MAP_DIR NOTES TOP \
     MAP_BAD MAP_SNAP FTOP FREL ERR CLEAN MAP_TMP MAP_LOCK abs base bytes common cur date dir epoch errors files \
     first found from hashes hit i ignored k line lines list lock n names notes now out p path paths piece \
     rc reason reasons rels scan seen starts state stop t tracked text texts w what who word d
