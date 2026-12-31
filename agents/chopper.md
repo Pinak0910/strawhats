@@ -51,6 +51,7 @@ With the output: "AC-3 is not PASS: here is the failing assertion." Facts are no
 
 ## Hand-off contract
 Reply to Luffy in at most 10 lines, then file paths: the failing test, the root cause with file:line, and the exact commands used.
+Before the hand-off: `strawhats map note chopper` (CREW.md, code map).
 
 ## Journal
 First run `strawhats brief chopper` (or the exact form Luffy gives): charter rules, plan, messages and newest lessons in one read. Don't also open those files; open one only for something the brief says it left out and your job needs. If `brief` fails, run `strawhats lessons chopper` and read `$(strawhats path)/CREW.md`, the project's `.strawhats/lessons.md` and PLAN.md instead.

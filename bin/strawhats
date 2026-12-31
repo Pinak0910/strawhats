@@ -27,6 +27,10 @@
 #   strawhats lessons                    print the private lessons folder (creates nothing)
 #   strawhats lessons <member|proposals> print the starter journal (or proposals file), then the local one
 #   strawhats learn <member|proposals>   save one lesson or proposal locally, text on stdin (never pushed); prints the file
+#   strawhats map                       code memory: the index of notes (shared by all worktrees; OLD = the file changed)
+#   strawhats map <file>                its functions with line numbers, and a crewmate's note
+#   strawhats map find <word>           search function names and notes
+#   strawhats map note <member>         store notes read from stdin: file: / note: (at most 40 words) / replace: <why>
 #   strawhats active                     exit 0 if a run is active here (running/waiting, STATUS.md fresher than STRAWHATS_STALE_HOURS), 1 if not
 #   strawhats status | path | doctor
 #
@@ -51,6 +55,12 @@ slugify() { echo "$*" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed '
 # ---------- project / run context ----------
 in_git()   { git rev-parse --git-dir >/dev/null 2>&1; }
 main_dir() { dirname "$(git rev-parse --path-format=absolute --git-common-dir)"; }   # main checkout even from a worktree
+exclude_crew() {   # <main checkout>: keep .strawhats/ out of git, on a line of its own, once
+  local f="$1/.git/info/exclude"
+  grep -qxF '/.strawhats/' "$f" 2>/dev/null && return 0
+  [[ ! -s "$f" || -z "$(tail -c 1 "$f")" ]] || echo >> "$f"
+  echo '/.strawhats/' >> "$f"
+}
 ctx() {
   in_git || die "not inside a git repository (use: strawhats start <slug> --init)"
   MAIN="$(main_dir)"; SD="$MAIN/.strawhats"
@@ -125,7 +135,7 @@ cmd_start() {
   fi
   git rev-parse --verify -q HEAD >/dev/null || die "repository has no commits yet; commit something first (or use --init in an empty folder)"
   MAIN="$(main_dir)"; SD="$MAIN/.strawhats"; mkdir -p "$SD/wt" "$SD/runs"
-  grep -qxF '/.strawhats/' "$MAIN/.git/info/exclude" 2>/dev/null || echo '/.strawhats/' >> "$MAIN/.git/info/exclude"
+  exclude_crew "$MAIN"
   if run_active "$SD"; then
     die "a run is already active ($(cat "$SD/SLUG")). Finish it, or: strawhats state aborted && strawhats finish"
   fi
@@ -992,6 +1002,10 @@ case "${1:-}" in
   board) shift; cmd_board "$@";;
   scope) shift; cmd_scope "$@";;
   affected) shift; cmd_affected "$@";;
+  map) shift
+       lib="$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")/lib/map.sh"   # this script's own version
+       [[ -f "$lib" ]] || die "missing $lib (reinstall or update strawhats)"
+       source "$lib"; cmd_map "$@";;
   active) cmd_active;;
   is-protected) shift; is_protected "${1:?ref}";;
   state) shift; cmd_state "$@";;
