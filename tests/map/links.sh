@@ -580,6 +580,43 @@ caller^sure^./a.sh^9^(top level)^say' ./a.sh
   links f 'callee^maybe^./b.sh:2^g^./b.sh:1^3' ./b.sh
 }
 
+# an awk function in a quoted program, or a function written by a heredoc, is no Bash function to be sure of
+test_links_sh_quoted_definition() {
+  links_dir
+  cat > a.sh <<'SH'
+X='
+function trim(s) { return s }
+'
+cat <<EOF
+pad() { :; }
+EOF
+trim x; pad
+g() {
+  trim y; pad
+}
+SH
+  printf 'trim z\n' > b.sh
+  links trim '
+caller^maybe^./a.sh^7^(top level)^trim x; pad
+caller^maybe^./a.sh^9^g^trim y; pad
+caller^maybe^./b.sh^1^(top level)^trim z' ./a.sh ./b.sh
+  links g '
+callee^maybe^./a.sh:8^pad^./a.sh:5^9
+callee^maybe^./a.sh:8^trim^./a.sh:2^9' ./a.sh
+}
+
+# a function named like a command is sure only in the file that defines it
+test_links_sh_command_name() {
+  links_dir
+  printf 'sort() { :; }\nf() {\n  sort\n}\n' > a.sh
+  printf 'g() {\n  sort -u x\n}\n' > b.sh
+  links sort '
+caller^sure^./a.sh^3^f^sort
+caller^maybe^./b.sh^2^g^sort -u x' ./a.sh ./b.sh
+  links f 'callee^sure^./a.sh:2^sort^./a.sh:1^3' ./a.sh ./b.sh
+  links g 'callee^maybe^./b.sh:1^sort^./a.sh:1^2' ./a.sh ./b.sh
+}
+
 # one fixture for each sure rule of the plan that nothing else holds
 test_links_sure_rules_held() {
   links_dir

@@ -6,6 +6,9 @@
 # Every whole-word match of W is listed, counted (skip) or is the defined name itself. "sure" needs every rule to
 # hold; anything doubtful is "maybe".
 #
+# A Bash definition that starts inside a quoted string or a heredoc (an awk function in '...') is never sure, and a
+# name that is also a shell builtin or a POSIX/coreutils command is sure only in its defining file.
+#
 # Py/JS names are sure only when every use of the name in the file's code is its definition, a plain call, a JSX tag
 # or a one-line import; so a parameter or local that hides the function makes the whole file maybe.
 #
@@ -15,7 +18,8 @@
 # 1,000 bytes of a line; callees after a definition written at column 0 inside a string, which ends the function around
 # it; callees of functions scan.awk does not list.
 # Possible wrong "sure": a second definition scan.awk does not list; a binding made inside a string (eval, exec); an
-# import through a path that only happens to end like the file; a Bash script quoted by another tool's own rules.
+# import through a path that only happens to end like the file; a Bash script quoted by another tool's own rules; a
+# Bash function named like any other installed command (git, awk's gawk, jq), called where it is not loaded.
 # Wrong enclosing name: indentation that does not follow the blocks; a Bash function whose closing line is not at its
 # own indent.
 
@@ -177,7 +181,7 @@ function comment_line(i,   s, at) {
   return !at || substr(s, at + 2) ~ /^[ \t]*$/
 }
 
-function read_file(   i, j, k, s, t, found, pending, cur) {
+function read_file(   i, s, t, pending, cur) {
   top = 0; open = 0; nh = 0; blockls = 0; pending = 1
   for (i = 1; i <= n; i++) {
     ln = i; s = L[i]; Q[i] = ""
@@ -195,13 +199,40 @@ function read_file(   i, j, k, s, t, found, pending, cur) {
       if (lang == "sh") read_sh(s); else if (lang == "py") read_py(s); else read_js(s)
     }
     com[i] = comment_line(i)
-    # a heredoc only counts when its end word is found later
-    for (k = cur + 1; k <= nh; k++) {
-      found = 0
-      for (j = i + 1; j <= n && !found; j++) { t = L[j]; if (hdash[k]) sub(/^\t+/, "", t); if (t == here[k]) found = 1 }
-      if (!found) { for (j = k; j < nh; j++) { here[j] = here[j + 1]; hdash[j] = hdash[j + 1] } nh--; k-- }
+    drop_unended(cur, i, L, n)
+  }
+}
+# a heredoc only counts when its end word is found later
+function drop_unended(cur, i, src, last,   j, k, t, found) {
+  for (k = cur + 1; k <= nh; k++) {
+    found = 0
+    for (j = i + 1; j <= last && !found; j++) { t = src[j]; if (hdash[k]) sub(/^\t+/, "", t); if (t == here[k]) found = 1 }
+    if (!found) { for (j = k; j < nh; j++) { here[j] = here[j + 1]; hdash[j] = hdash[j + 1] } nh--; k-- }
+  }
+}
+# does line l of the Bash file p start inside a quoted string or a heredoc? Read once per file. Call only after
+# read_file of the current file: it reuses the reader's state.
+function in_string(p, l,   s, t, i, m, cur, pending, src) {
+  if (!(p in SREAD)) {
+    SREAD[p] = 1
+    while ((getline s < p) > 0) { sub(/\r$/, "", s); if (!m) sub(/^\357\273\277/, "", s); src[++m] = s }
+    close(p)
+    top = 0; open = 0; nh = 0; ln = 0; pending = 1
+    for (i = 1; i <= m; i++) {
+      s = src[i]
+      if (pending <= nh) {
+        INSTR[p, i] = 1
+        t = s; if (hdash[pending]) sub(/^\t+/, "", t)
+        if (t == here[pending]) pending++
+        continue
+      }
+      if (top && bad_sh(st[top])) INSTR[p, i] = 1
+      cur = nh
+      if (length(s) <= 1000) read_sh(s)
+      drop_unended(cur, i, src, m)
     }
   }
+  return (p, l) in INSTR
 }
 
 # "}", "})", "};" and nothing else; "}: Props) {" goes on, so it closes nothing
@@ -503,6 +534,7 @@ function classify(i, p, name,   s, a, b, bb, var) {
   if (var) return "V"
   if (length(s) > 1000 || nd["x", lang, name] != 1 || quoted(i, p)) return "M"
   if (b ~ /[\200-\377]/ || a ~ /[\200-\377]/) return "M"
+  if (lang == "sh" && ((path != DP[lang, name] && (name in STD)) || in_string(DP[lang, name], DL[lang, name]))) return "M"
   return (lang == "sh" ? sure_sh(i, p, name) : sure_pj(i, p, name)) ? "S" : "M"
 }
 
@@ -599,7 +631,25 @@ function links_file(   i, d, k, s, p, key, name, m, at, best, c, use, text, insi
     print "callee\t" (CCLASS[CORDER[k]] == "S" ? "sure" : "maybe") "\t" path ":" FROM[d] "\t" name "\t" t "\t" i
   }
 }
-BEGIN { FS = "\t"; W = ENVIRON["W"] }
+BEGIN {
+  FS = "\t"; W = ENVIRON["W"]
+  # Bash builtins, then POSIX utilities and coreutils
+  m = split("alias bg bind break builtin caller cd command compgen complete compopt continue declare dirs disown echo " \
+    "enable eval exec exit export false fc fg getopts hash help history jobs kill let local logout mapfile popd printf " \
+    "pushd pwd read readarray readonly return set shift shopt source suspend test times trap true type typeset ulimit " \
+    "umask unalias unset wait " \
+    "admin ar arch asa at awk b2sum base32 base64 basename basenc batch bc c99 cal cat cflow chcon chgrp chmod chown " \
+    "chroot cksum cmp comm compress cp crontab csplit ctags cut cxref date dd delta df diff dircolors dirname du ed " \
+    "env ex expand expr factor file find fmt fold fuser gencat get getconf gettext grep groups head hostid iconv id " \
+    "install ipcrm ipcs join lex link ln locale localedef logger logname lp ls m4 mailx make man md5sum mesg mkdir " \
+    "mkfifo mknod mktemp more mv newgrp nice nl nm nohup nproc numfmt od paste patch pathchk pax pinky pr printenv " \
+    "prs ps ptx qalter qdel qhold qmove qmsg qrerun qrls qselect qsig qstat qsub readlink realpath renice rm rmdel " \
+    "rmdir runcon sact sccs sed seq sh sha1sum sha224sum sha256sum sha384sum sha512sum shred shuf sleep sort split " \
+    "stat stdbuf strings strip stty sum sync tabs tac tail talk tee time timeout touch tput tr truncate tsort tty " \
+    "uname uncompress unexpand unget uniq unlink uptime users uucp uudecode uuencode uustat uux val vdir vi wc what " \
+    "who whoami write xargs xgettext yacc yes zcat dir msgfmt ngettext", w, " ")
+  for (i = 1; i <= m; i++) STD[w[i]] = 1
+}
 FILENAME == ARGV[1] {
   if ($2 == "0") { if ($3 != "go") LANG[$1] = $3; next }
   if (!($1 in LANG)) next
