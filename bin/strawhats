@@ -521,9 +521,9 @@ brief_plan() {
 # brief_talk <member>: DISCUSSION.md "say" entries to him, to all or from him, every DECISION and all hand-written text.
 # A "say" entry ends at its sender's signature; one that never got it is shown, as it may hold hand-written text.
 brief_talk() {
-  BRIEF_ALL="$SD/DISCUSSION.md" awk -v me="$1" '
+  BRIEF_ALL="$SD/DISCUSSION.md" BRIEF_TITLE="# Discussion — $SLUG" awk -v me="$1" '
     function flush() { if (body != "") { if (show || said != "") printf "%s", body; else hidden++ } body = ""; show = 1; said = "" }
-    BEGIN { show = 1; all = ENVIRON["BRIEF_ALL"] }
+    BEGIN { show = 1; all = ENVIRON["BRIEF_ALL"]; title = ENVIRON["BRIEF_TITLE"] }
     /^\*\*[A-Za-z]+ → [A-Za-z]+\*\* `/ {
       flush(); h = $0; sub(/\*\* `.*/, "", h); sub(/^\*\*/, "", h)
       split(h, w, " → "); said = w[1]; show = (tolower(w[1]) == me || tolower(w[2]) == me || tolower(w[2]) == "all")
@@ -531,7 +531,7 @@ brief_talk() {
     }
     said != "" && $0 == "— " said { said = ""; flush(); next }
     said != "" && /^[-* \t]*DECISION/ { show = 1 }
-    !NF || (said == "" && (/^# Discussion/ || /^Proposals, critiques and decisions\./)) { next }
+    !NF || (said == "" && ($0 == title || $0 == "Proposals, critiques and decisions. Newest at the bottom.")) { next }
     { body = body $0 "\n" }
     END { flush(); if (hidden) printf "(%d entries between others not shown) all: %s\n", hidden, all }' "$SD/DISCUSSION.md"
 }
