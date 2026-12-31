@@ -363,7 +363,8 @@ test_map_is_valid() {
       [[ "$t" =~ ^bash\ (tests/[a-z]+\.sh)(\ ([A-Za-z0-9_]+))?$ ]] || fail "[$m] unexpected test command: $t"
       f="${BASH_REMATCH[1]}"; filter="${BASH_REMATCH[3]}"
       [[ -f "$f" ]] || fail "[$m] $f does not exist"
-      grep -qE "^test_[A-Za-z0-9_]*${filter}[A-Za-z0-9_]*\(\)" "$f" || fail "[$m] filter '$filter' matches no test in $f"
+      # a runner such as tests/map.sh keeps its tests in the folder of the same name
+      grep -qhE "^test_[A-Za-z0-9_]*${filter}[A-Za-z0-9_]*\(\)" "$f" $(compgen -G "${f%.sh}/*.sh") || fail "[$m] filter '$filter' matches no test in $f"
     done <<<"${TESTS[$m]}"
   done
 }
@@ -420,18 +421,22 @@ test_map_reaches_the_right_modules() {
   local all="test: bash tests/cli.sh" map="test: bash tests/docs.sh map_" inst="test: bash tests/cli.sh install"
   local docs="test: bash tests/docs.sh" eta="test: bash tests/cli.sh eta_guidance" stop="test: bash tests/cli.sh stop_guard"
   local les="test: bash tests/cli.sh les" nl=$'\n'
-  local cli_tests="$all$nl$map$nl$inst$nl$docs$nl$eta$nl$stop"
+  local cli_tests="$all$nl$map$nl$inst$nl$docs$nl$eta$nl$stop" mp="test: bash tests/map.sh"
 
   reach bin/strawhats "module: cli (changed)
 module: hooks (uses cli)
 module: install (uses cli)
 module: prompts (uses cli)
-$cli_tests"
+module: map (uses cli)
+$cli_tests
+$mp"
   reach hooks/guard-git.sh "module: cli (uses hooks)
 module: hooks (changed)
 module: install (uses hooks)
 module: prompts (uses cli)
-$cli_tests"
+module: map (uses cli)
+$cli_tests
+$mp"
   reach install.sh "module: install (changed)
 $inst
 $docs"
@@ -449,8 +454,10 @@ module: hooks (uses cli)
 module: install (uses cli)
 module: prompts (uses cli)
 module: memory (changed)
+module: map (uses cli)
 $cli_tests
-$les"
+$les
+$mp"
   reach README.md "module: docs (changed)
 $docs"
   reach tests/cli.sh "module: cli (uses suite-cli)
@@ -459,8 +466,10 @@ module: install (uses suite-cli)
 module: prompts (uses suite-cli)
 module: memory (uses suite-cli)
 module: suite-cli (changed)
+module: map (uses cli)
 $cli_tests
-$les"
+$les
+$mp"
   reach tests/docs.sh "module: cli (uses suite-docs)
 module: hooks (uses cli)
 module: install (uses suite-docs)
@@ -468,13 +477,35 @@ module: prompts (uses suite-docs)
 module: memory (uses suite-docs)
 module: docs (uses suite-docs)
 module: suite-docs (changed)
+module: map (uses cli)
 $cli_tests
-$les"
+$les
+$mp"
   reach CREW.md "module: cli (changed)
 module: hooks (uses cli)
 module: install (uses cli)
 module: prompts (changed)
-$cli_tests"
+module: map (uses cli)
+$cli_tests
+$mp"
+  reach lib/scan.awk "module: map (changed)
+$mp"
+  reach tests/map/scan.sh "module: map (uses suite-map)
+module: suite-map (changed)
+$mp"
+  reach tests/lib.sh "module: cli (uses suite-cli)
+module: hooks (uses suite-cli)
+module: install (uses suite-cli)
+module: prompts (uses suite-cli)
+module: memory (uses suite-cli)
+module: docs (uses suite-docs)
+module: suite-cli (changed)
+module: suite-docs (changed)
+module: map (uses suite-map)
+module: suite-map (changed)
+$cli_tests
+$les
+$mp"
 }
 
 run_tests "${1:-}"
