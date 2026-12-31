@@ -36,7 +36,7 @@ git clone <your-strawhats-repo-url> ~/strawhats
 strawhats doctor
 ```
 
-After pulling crew updates, re-run `install.sh`; otherwise the plugin cache (hooks, agents, skills) stays old. `strawhats doctor` compares only the hooks, so it can say ok while agents and skills are stale. After updating to 0.9.0, start a new session and confirm `~/.claude/plugins/installed_plugins.json` shows 0.8.0.
+After pulling crew updates, re-run `install.sh`; otherwise the plugin cache (hooks, agents, skills) stays old. `strawhats doctor` compares only the hooks, so it can say ok while agents and skills are stale. After updating to 0.9.0, start a new session and confirm `~/.claude/plugins/installed_plugins.json` shows 0.9.0.
 
 `install.sh` does four things:
 - records the clone as the crew home
@@ -103,9 +103,16 @@ Each spawn starts with an empty memory, so reading costs more than talking. Inst
 - the charter's talk format, decision rules, non-negotiables and memory rules, copied from `CREW.md`
 - the newest 5 journal lessons and 5 project lessons (`STRAWHATS_BRIEF_LESSONS` changes the number), plus the newest time estimates
 - `PLAN.md`; devs get only the heading and `Owns:` line of other members' slices, and `--full` keeps those slices (pair reviews use it)
-- messages to or from the member, and every DECISION
+- messages to or from the member, every DECISION, and all hand-written text in `DISCUSSION.md`
 
-It says what it left out and where to read it. Robin gets no messages, because she judges the code, not the story. Nami, Brook and Rayleigh get the paths of the plan and discussion. Without an active run it prints only the charter rules and journal lessons. Luffy reads the full files.
+Whatever it cuts, it says so and where to read it:
+
+- The charter header lists the sections left out, and each cut slice names `--full`.
+- Older lessons, and other lines it does not show from a lesson file, are counted with where to read them.
+- Only other members' `strawhats say` entries are hidden, and they are counted.
+- Only `### Slice` headings are slices. If a code fence in `PLAN.md` is never closed, or your own slice, Acceptance or Interface heading is only inside one, the plan is printed whole, with the reason.
+
+Robin gets no messages, because she judges the code, not the story. Nami, Brook and Rayleigh get the path of the plan, and Brook and Rayleigh the path of the discussion. Without an active run it prints only the charter rules and journal lessons. If the last run is finished or stale, it also names its state and the plan, discussion and lessons paths, never their text; Robin gets no `DISCUSSION.md` path. Luffy reads the full files.
 
 Members write to each other in the short talk format in `CREW.md`: one point per line, no greetings or recaps, but plain words, so you can still read the log.
 
