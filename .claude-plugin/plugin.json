@@ -1,6 +1,6 @@
 {
   "name": "strawhats",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "StrawHats: a 9-member AI software crew (One Piece personas) you summon into any project with /strawhats:go. Plans, builds, tests, reviews, documents, teaches you what it built, and stops only when it has opened a PR it stands behind.",
   "keywords": ["agents", "crew", "code-review", "automation"]
 }
