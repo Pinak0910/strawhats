@@ -6,13 +6,16 @@
 # Every whole-word match of W is listed, counted (skip) or is the defined name itself. "sure" needs every rule to
 # hold; anything doubtful is "maybe".
 #
-# Missed (no row at all): names built at run time; a default import under another name; an alias of an alias, or an
-# alias used in another file; an object property that renames a function ({y: x}); with busybox awk, which ends a
-# line at a NUL byte, the line numbers after one shift; callees after a definition written at column 0 inside a string, which ends the function around
+# Py/JS names are sure only when every use of the name in the file's code is its definition, a plain call, a JSX tag
+# or a one-line import; so a parameter or local that hides the function makes the whole file maybe.
+#
+# Missed (no row at all): names built at run time; a default import under another name; an alias of an alias, an alias
+# used in another file, or one made by anything but "as", "y = x" (with "if"/"or"/"?:" choices) and "x: y" (JS); with
+# busybox awk, which ends a line at a NUL byte, the line numbers after one shift; a callee that stands after the first
+# 1,000 bytes of a line; callees after a definition written at column 0 inside a string, which ends the function around
 # it; callees of functions scan.awk does not list.
-# Possible wrong "sure": a second definition scan.awk does not list; a parameter or local that hides the function in a
-# form not seen here (an import over several lines, a "with ... as" target, a catch or loop parameter in JS); an import
-# through a path that only happens to end like the file; a Bash script quoted by another tool's own rules (eval text).
+# Possible wrong "sure": a second definition scan.awk does not list; a binding made inside a string (eval, exec); an
+# import through a path that only happens to end like the file; a Bash script quoted by another tool's own rules.
 # Wrong enclosing name: indentation that does not follow the blocks; a Bash function whose closing line is not at its
 # own indent.
 
@@ -59,8 +62,8 @@ function quoted(i, p,   n, k, r, x) {
   for (k = 1; k < n; k++) { split(r[k], x, " "); if (p >= x[1] + 0 && p <= x[2] + 0) return 1 }
   return 0
 }
-# sh states: s '  e $'  d "  S $(  P (  A =(  T [[  M ((
-function bad_sh(x) { return x == "s" || x == "e" || x == "d" || x == "A" || x == "T" || x == "M" }
+# sh states: s '  e $'  d "  S $(  P (  A =(  T [[  G ( inside [[  M ((
+function bad_sh(x) { return x == "s" || x == "e" || x == "d" || x == "A" || x == "T" || x == "G" || x == "M" }
 function read_sh(s,   i, n, c, t, two, prev, rest, dash, word) {
   n = length(s)
   for (i = 1; i <= n; i++) {
@@ -79,13 +82,13 @@ function read_sh(s,   i, n, c, t, two, prev, rest, dash, word) {
     else if (two == "((") { push("M"); i++ }
     else if (two == "))" && t == "M") { top--; i++ }
     else if (two == "=(") { push("A"); i++ }
-    else if (c == "(") push("P")
-    else if (c == ")") { if (t == "P" || t == "S" || t == "A") top-- }
+    else if (c == "(") push(t == "T" || t == "G" ? "G" : "P")
+    else if (c == ")") { if (t == "P" || t == "S" || t == "A" || t == "G") top-- }
     else if (two == "[[" && prev ~ /[ \t;&|(!]/) { push("T"); i++ }
     else if (two == "]]" && t == "T") { top--; i++ }
     else if (two == "<<" && prev != "<" && substr(s, i + 2, 1) != "<" && t != "M") {
-      rest = substr(s, i + 2); dash = sub(/^-/, "", rest); rest = ltrim(rest); sub(/^[\\'"]/, "", rest)
-      if (match(rest, /^[A-Za-z_][A-Za-z0-9_.-]*/)) { word = substr(rest, 1, RLENGTH); nh++; here[nh] = word; hdash[nh] = dash }
+      rest = substr(s, i + 2); dash = sub(/^-/, "", rest); rest = ltrim(rest); word = heredoc_word(rest)
+      if (word != "") { nh++; here[nh] = word; hdash[nh] = dash }
       i++
     }
     # the region that starts or ends here
@@ -96,21 +99,30 @@ function read_sh(s,   i, n, c, t, two, prev, rest, dash, word) {
   while (top && st[top] == "M") top--
   if (top && bad_sh(st[top])) open = 1
 }
-# py states: 3 """  4 '''
-function read_py(s,   i, n, c, q, three) {
+# a quoted end word runs to its closing quote, a bare one to the next blank or operator
+function heredoc_word(rest,   q, j) {
+  q = substr(rest, 1, 1)
+  if (q == "\"" || q == "'") { rest = substr(rest, 2); j = index(rest, q); return j > 1 ? substr(rest, 1, j - 1) : "" }
+  if (!match(rest, /^[^ \t;|&<>()]+/)) return ""
+  rest = substr(rest, 1, RLENGTH); gsub(/[\\'"]/, "", rest)
+  return rest
+}
+# py states: """  '''  and " or ' for a string carried on by a backslash
+function read_py(s,   i, j, n, c, q, three) {
   n = length(s)
   for (i = 1; i <= n; i++) {
     c = substr(s, i, 1); three = substr(s, i, 3)
     if (top) {
       if (c == "\\") i++
-      else if (three == st[top]) { unsafe(open, i + 2); open = 0; top--; i += 2 }
+      else if (substr(s, i, length(st[top])) == st[top]) { j = length(st[top]) - 1; unsafe(open, i + j); open = 0; top--; i += j }
     } else if (three == "\"\"\"" || three == "'''") { push(three); open = i; i += 2 }
     else if (c == "\"" || c == "'") {
       q = i
       for (i++; i <= n && substr(s, i, 1) != c; i++) if (substr(s, i, 1) == "\\") i++
-      unsafe(q, i)
+      if (i == n + 2) { push(c); open = q } else unsafe(q, i)
     } else if (c == "#") { unsafe(i, n); break }
   }
+  if (top && length(st[top]) == 1 && !(match(s, /\\+$/) && RLENGTH % 2)) { top--; unsafe(open, n + 1); open = 0 }
   if (top) { unsafe(open, n + 1); open = 1 }
 }
 # js states: t template  c code inside ${ }  b block comment
@@ -192,27 +204,22 @@ function read_file(   i, j, k, s, t, found, pending, cur) {
   }
 }
 
+# "}", "})", "};" and nothing else; "}: Props) {" goes on, so it closes nothing
+function bare_closer(s) {
+  if (lang == "py") sub(/#.*$/, "", s); else { gsub(/\/\*.*\*\//, "", s); sub(/\/\/.*$/, "", s) }
+  return s ~ /^}[])};, \t]*$/
+}
+
 # ---------- where each definition of this file starts and ends ----------
-function spans(   d, e, i, k, s, t, ind, a, b, depth, first, last, limit, x, nopen, stack, isdef) {
+function spans(   d, e, i, k, s, t, ind, a, b, first, last, limit, x, nopen, stack, isdef) {
   for (d = 1; d <= nd_[path]; d++) {
     i = dline[path, d]; FROM[d] = i; TO[d] = n; SURETO[d] = n; IND[d] = indent_of(L[i])
-    # the parameter list, which may go over several lines
-    HDR[d] = ""; s = L[i]; a = index(s, "(")
-    if (a) {
-      s = substr(s, a); depth = 0
-      for (k = i; k <= n && k < i + 30; k++) {
-        t = k == i ? s : L[k]; if (length(t) > 1000) break
-        x = t; a = gsub(/\(/, "", x); b = gsub(/\)/, "", x); depth += a - b
-        HDR[d] = HDR[d] " " t
-        if (depth <= 0) break
-      }
-    }
   }
   if (lang == "sh") {
     for (d = 1; d <= nd_[path]; d++) {
       i = FROM[d]; s = L[i]
       t = s; sub(/[ \t]#.*$/, "", t); t = rtrim(t); x = t; a = gsub(/\{/, "", x); b = gsub(/\}/, "", x)
-      if (a == b && (t ~ /\)[ \t]*\{.*\}[ \t;]*$/ || t ~ /^[ \t]*function[ \t].*\{.*\}$/)) { TO[d] = SURETO[d] = i; continue }
+      if (a == b && (t ~ /\)[ \t]*\{.*\}[ \t;]*$/ || t ~ /^[ \t]*function[ \t].*\{.*\}$/)) { TO[d] = SURETO[d] = ENC[d] = i; continue }
       limit = n + 1
       for (e = 1; e <= nd_[path]; e++) if (FROM[e] > i && IND[e] <= IND[d] && FROM[e] < limit) limit = FROM[e]
       first = last = 0
@@ -220,6 +227,7 @@ function spans(   d, e, i, k, s, t, ind, a, b, depth, first, last, limit, x, nop
         if (!ms[k] && indent_of(L[k]) == IND[d] && ltrim(L[k]) ~ /^[})]/) { if (!first) first = k; last = k }
       TO[d] = last ? last : limit - 1
       SURETO[d] = first ? first : i
+      ENC[d] = first ? first : TO[d]
     }
     return
   }
@@ -228,14 +236,14 @@ function spans(   d, e, i, k, s, t, ind, a, b, depth, first, last, limit, x, nop
     s = ltrim(L[i]); ind = indent_of(L[i])
     isdef = (d <= nd_[path] && dline[path, d] == i)
     if (s != "" && !com[i]) {
-      while (nopen && ind <= IND[stack[nopen]] && (isdef || (!ms[i] && !blk[i] && s !~ /^[])}{]/))) TO[stack[nopen--]] = i - 1
-      if (nopen && !ms[i] && s ~ /^}/ && ind == IND[stack[nopen]] && rtrim(s) !~ /([{(\[,]|=>)$/) TO[stack[nopen--]] = i
+      while (nopen && ind <= IND[stack[nopen]] && (isdef || (!ms[i] && !blk[i] && s !~ /^[])}{>]/))) TO[stack[nopen--]] = i - 1
+      if (nopen && !ms[i] && ind == IND[stack[nopen]] && bare_closer(s)) TO[stack[nopen--]] = i
     }
     while (d <= nd_[path] && dline[path, d] == i) stack[++nopen] = d++
   }
 }
 function enclosing(i,   d, best) {
-  for (d = 1; d <= nd_[path]; d++) if (FROM[d] <= i && i <= TO[d]) best = d
+  for (d = 1; d <= nd_[path]; d++) if (FROM[d] <= i && i <= (lang == "sh" ? ENC[d] : TO[d])) best = d
   return best ? dname[path, best] : "(top level)"
 }
 
@@ -288,36 +296,45 @@ function read_import(s,   t, spec, list, a) {    # 1 when the line is a one-line
   spec = t; sub(/["'].*$/, "", spec)
   imported(list, spec); return 1
 }
-function rebound(s, i, isdefline,   from, m, w, p, t) {
-  from = 1
-  while (match(substr(s, from), /[A-Za-z_$][A-Za-z0-9_$]*[ \t]*=/)) {
-    p = from + RSTART - 1; m = substr(s, p, RLENGTH); from = p + RLENGTH
-    if (substr(s, from, 1) == "=" || (p > 1 && substr(s, p - 1, 1) == ".") || quoted(i, p)) continue
-    w = m; sub(/[ \t]*=$/, "", w)
-    if (!isdefline) BAD[w] = 1
-  }
-  t = ltrim(s); sub(/^export[ \t]+/, "", t)
-  if (!isdefline && t ~ /^(const|let|var)[ \t]+[\[{A-Za-z_$]/) {
-    sub(/^(const|let|var)[ \t]+/, "", t)
-    if (t ~ /^[\[{]/) { sub(/[\]}][^\]}]*$/, "", t) } else sub(/[^A-Za-z0-9_$].*$/, "", t)
-    m = split(t, w_, /[^A-Za-z0-9_$]+/)
-    for (p = 1; p <= m; p++) BAD[w_[p]] = 1
-  }
-  if (lang == "py" && match(t, /^(async[ \t]+)?for[ \t]+.*[ \t]in[ \t]/)) {
-    m = split(substr(t, 1, RLENGTH), w_, /[^A-Za-z0-9_]+/)
-    for (p = 2; p < m; p++) BAD[w_[p]] = 1
-  }
-}
-function alias(x, y, i, exported,   k) {
+function known(name) { return (lang SUBSEP name) in nd_key }
+function alias(x, y, i, exported) {    # AL[y]: every source of the alias y, between blanks
   if (x == y || !isident(y) || y ~ /^(None|True|False|null|true|false|undefined)$/) return
-  if (x != W && !((lang SUBSEP x) in nd_key)) return
-  if (!(y in AL)) AL[y] = x
-  if (x == W) { if (!(i in ALINE)) ALINE[i] = (exported ? "also look up " : "as ") y }
+  if (x != W && !known(x)) return
+  if (!(y in AL)) AL[y] = " "
+  if (!index(AL[y], " " x " ")) AL[y] = AL[y] x " "
+  if (x == W && !(i in ALINE)) ALINE[i] = (exported ? "also look up " : "as ") y
 }
-function read_alias(s, i,   t, from, p, x, y, exported, m, inner, part, k) {
+function last_part(s) { sub(/^.*\./, "", s); return s }
+# "y = x", also typed, after "if"/"else", and with a choice: "y = x if a else z", "y = a ? x : z"
+function assigned(t, i, exported,   y, rest, m, part, k, x) {
+  if (lang == "py") sub(/^(if|elif|else|try|finally|except|case|while|for)([^A-Za-z0-9_:][^:]*)?:[ \t]*/, "", t)
+  else {
+    sub(/^(}[ \t]*)?else[ \t]*([{][ \t]*)?/, "", t); sub(/^if[ \t]*\(.*\)[ \t]*([{][ \t]*)?/, "", t)
+    sub(/^(case[ \t][^:]*|default):[ \t]*/, "", t)
+  }
+  sub(/^export[ \t]+/, "", t); sub(/^(const|let|var)[ \t]+/, "", t)
+  if (!match(t, /^[A-Za-z_$][A-Za-z0-9_$.]*[ \t]*/)) return
+  y = last_part(rtrim(substr(t, 1, RLENGTH))); rest = substr(t, RLENGTH + 1)
+  if (rest ~ /^:/) { gsub(/=>/, "->", rest); k = index(rest, "="); if (!k) return; rest = substr(rest, k) }
+  if (rest !~ /^=[^=>]/) return
+  rest = substr(rest, 2)
+  gsub(/[ \t](if|else|or|and)[ \t]|\|\||&&|[?:;]/, "\001", rest)
+  m = split(rest, part, "\001")
+  for (k = 1; k <= m; k++) {
+    x = rtrim(ltrim(part[k]))
+    if (x ~ /^([A-Za-z_$][A-Za-z0-9_$]*\.)*[A-Za-z_$][A-Za-z0-9_$]*$/) alias(last_part(x), y, i, exported)
+  }
+}
+function renamed(list, i, exported,   m, part, k, x, y) {    # the "x: y" items of a destructuring
+  m = split(list, part, ",")
+  for (k = 1; k <= m; k++) if (part[k] ~ /^[ \t]*[A-Za-z_$][A-Za-z0-9_$]*[ \t]*:[ \t]*[A-Za-z_$][A-Za-z0-9_$]*[ \t]*$/) {
+    x = part[k]; sub(/[ \t]*:.*$/, "", x); y = part[k]; sub(/^.*:/, "", y); alias(ltrim(x), ltrim(rtrim(y)), i, exported)
+  }
+}
+function read_alias(s, i,   t, from, p, x, y, exported, m, inner) {
   t = ltrim(s)
   exported = (lang == "js" && t ~ /^(export[ \t{]|module\.exports|exports\.)/) || path ~ /\/__init__\.pyi?$/
-  if (!(lang == "py" && t ~ /^(except|with)[ \t(]/) && (lang == "py" || t ~ /^(import|export)[ \t{]|[{]|,[ \t]*$/)) {
+  if (!(lang == "py" && t ~ /^(except|with)[ \t(]/)) {
     from = 1
     while (match(substr(s, from), /[A-Za-z_$][A-Za-z0-9_$]*[ \t]+as[ \t]+[A-Za-z_$][A-Za-z0-9_$]*/)) {
       p = from + RSTART - 1; m = substr(s, p, RLENGTH); from = p + RLENGTH
@@ -326,20 +343,11 @@ function read_alias(s, i,   t, from, p, x, y, exported, m, inner, part, k) {
       BAD[y] = 1; alias(x, y, i, exported)
     }
   }
-  if (lang == "js" && match(s, /[{][^{}]*[}][ \t]*=[^=>]/)) {    # { x: y } = ...
-    inner = substr(s, RSTART + 1, RLENGTH - 1); sub(/[}][^}]*$/, "", inner)
-    m = split(inner, part, ",")
-    for (k = 1; k <= m; k++) if (part[k] ~ /^[ \t]*[A-Za-z_$][A-Za-z0-9_$]*[ \t]*:[ \t]*[A-Za-z_$][A-Za-z0-9_$]*[ \t]*$/) {
-      x = part[k]; sub(/[ \t]*:.*$/, "", x); y = part[k]; sub(/^.*:/, "", y); alias(ltrim(x), ltrim(rtrim(y)), i, exported)
-    }
-  }
-  sub(/^export[ \t]+/, "", t); sub(/^(const|let|var)[ \t]+/, "", t)
   if (lang == "py") sub(/[ \t]+#.*$/, "", t); else sub(/[ \t]+\/\/.*$/, "", t)
-  if (t ~ /^[A-Za-z_$][A-Za-z0-9_$.]*[ \t]*=[ \t]*([A-Za-z_$][A-Za-z0-9_$]*\.)*[A-Za-z_$][A-Za-z0-9_$]*[ \t]*;?[ \t]*$/) {
-    y = t; sub(/[ \t]*=.*$/, "", y); sub(/^.*\./, "", y)
-    x = t; sub(/^[^=]*=[ \t]*/, "", x); sub(/[ \t;]*$/, "", x); sub(/^.*\./, "", x)
-    alias(x, y, i, exported)
-  }
+  if (lang == "js" && match(s, /[{][^{}]*[}][ \t]*=[^=>]/)) {    # { x: y } = ...
+    inner = substr(s, RSTART + 1, RLENGTH - 1); sub(/[}][^}]*$/, "", inner); renamed(inner, i, exported)
+  } else if (lang == "js" && t ~ /^[A-Za-z0-9_$:, \t]+$/) renamed(t, i, exported)    # a line inside one
+  assigned(t, i, exported)
 }
 
 # ---------- sure or maybe ----------
@@ -355,7 +363,7 @@ function defline(p, l,   s, i, k) {
 }
 function sure_sh(i, p, name,   s, pre, a, b, rest, q, c, x, sub_, prev) {
   s = L[i]; pre = substr(s, 1, p - 1); a = substr(s, p + length(name), 1); rest = ltrim(substr(s, p + length(name)))
-  if (index(pre, " #")) return 0
+  if (index(pre, " #") || (pre ~ /\$\{[^}]*$/ && pre !~ /\$\([^}]*$/)) return 0
   sub_ = pre ~ /\$\($/
   if (a != "" && a !~ /[ \t;&<>]/ && !(a == ")" && sub_)) return 0
   if (substr(rest, 1, 1) ~ /[(=]/ || (substr(rest, 1, 1) == ")" && !sub_)) return 0
@@ -392,30 +400,88 @@ function signature(i, p,   s, k, j, c, depth, t) {
   }
   return 0
 }
-function sure_pj(i, p, name,   s, pre, a, b, c, dp, dl, text, d, x) {
+function has_jsx() { return lang == "js" && path !~ /\.[mc]?ts$/ }
+function jsx_tag(i, p, len,   s, c, a) {    # name stands as "<name" where a tag can start
+  s = L[i]; c = p > 2 ? substr(s, p - 2, 1) : ""; a = substr(s, p + len, 1)
+  return (c == "" || c ~ /[ \t({=>&|?:,\[]/) && (a == "" || a ~ /[ \t\/>]/)
+}
+function in_text() { return jn && J[jn] != "{" }
+# JT[i]: the parts of a line inside a JSX element and outside its braces. An element not seen to end stays open.
+function read_jsx(   i, j, k, len, s, c, rest, pre, from) {
+  jn = 0
+  for (i = 1; i <= n; i++) {
+    s = L[i]; JT[i] = ""
+    if (com[i]) continue
+    from = in_text() ? 1 : 0; len = length(s)
+    for (j = 1; j <= len; j++) {
+      c = substr(s, j, 1)
+      if (c !~ /[<{}\/]/ || quoted(i, j)) continue
+      if (c == "{") J[++jn] = "{"
+      else if (c == "}") { if (jn && J[jn] == "{") jn-- }
+      else if (c == "<") {
+        rest = substr(s, j + 1, 200); pre = rtrim(substr(s, j > 80 ? j - 80 : 1, j > 80 ? 80 : j - 1))
+        if (match(rest, /^\/[A-Za-z0-9_$.:-]*/)) {
+          rest = "<" substr(rest, 2, RLENGTH - 1)
+          for (k = jn; k && J[k] != "{"; k--) if (J[k] == rest) { jn = k - 1; break }
+        } else if (rest ~ /^([A-Za-z_$>]|$)/ && (in_text() || pre == "" || pre ~ /[(){}=,?:&|>;!]$/ || pre ~ /\[$/ ||
+                   pre ~ /(^|[^A-Za-z0-9_$.])(return|default|yield|case|else)$/)) {
+          match(rest, /^[A-Za-z0-9_$.:-]*/); J[++jn] = "<" substr(rest, 1, RLENGTH)
+        }
+      }
+      else if (substr(s, j + 1, 1) == ">" && substr(s, j - 1, 1) != "<" && in_text()) jn--
+      if (in_text() && !from) from = j
+      else if (!in_text() && from) { JT[i] = JT[i] from " " j ";"; from = 0 }
+    }
+    if (from) JT[i] = JT[i] from " " (len + 1) ";"
+  }
+}
+# may the name at p be text on the page, not code?
+function jsx_text(i, p,   m, r, x, k, c) {
+  m = split(JT[i], r, ";")
+  for (k = 1; k < m; k++) { split(r[k], x, " "); if (p >= x[1] + 0 && p <= x[2] + 0) return 1 }
+  c = substr(L[i], 1, p - 1); gsub(/=>/, "  ", c)
+  return match(c, />[^>{]*$/) && !quoted(i, RSTART)
+}
+# is this use of the name a plain call or a JSX tag, so that it cannot bind the name to something else?
+function call_form(i, p, name,   s, pre, a, b) {
+  s = L[i]; pre = substr(s, 1, p - 1); b = p > 1 ? substr(s, p - 1, 1) : ""; a = substr(s, p + length(name), 1)
+  if (has_jsx() && b == "<" && jsx_tag(i, p, length(name))) return 1
+  if (has_jsx() && substr(pre, length(pre) - 1) == "</") return 1
+  if (a != "(") return 0
+  if (rtrim(pre) ~ /\.$/ || pre ~ /(^|[^A-Za-z0-9_$])(def|class|function)[ \t*]*$/) return 0
+  if (ltrim(pre) == "" && i > 1 && rtrim(L[i - 1]) ~ /\.$/) return 0
+  # a method written "name(...) {"; elsewhere a ":" after the call is a ternary
+  if (lang == "js" && pre ~ /(^|[{,;])[ \t]*((async|static|public|private|protected|override|get|set)[ \t]+|\*[ \t]*)*$/ &&
+      signature(i, p + length(name))) return 0
+  return 1
+}
+# does the file use the name in any other way (parameter, local, value, property)?
+function loose(name,   i, m, at, k) {
+  if (name in LOOSE) return LOOSE[name]
+  for (i = 1; i <= n; i++) {
+    if (com[i] || (i in IMP) || !index(L[i], name)) continue
+    m = occ(L[i], name, at)
+    for (k = 1; k <= m; k++)
+      if (!index(SKIPAT[i], " " name "@" at[k] " ") && !quoted(i, at[k]) && !call_form(i, at[k], name))
+        return LOOSE[name] = 1
+  }
+  return LOOSE[name] = 0
+}
+function sure_pj(i, p, name,   s, pre, a, b, c, dp, dl, text) {
   s = L[i]; pre = substr(s, 1, p - 1); b = p > 1 ? substr(s, p - 1, 1) : ""; a = substr(s, p + length(name), 1)
   if (b == "$" || b == "#" || index(pre, lang == "js" ? "//" : " #")) return 0
   c = pre; if (gsub(/'/, "", c) % 2) return 0
   c = pre; if (gsub(/"/, "", c) % 2) return 0
-  if (lang == "js" && b == "<" && path !~ /\.[mc]?ts$/) {
-    c = p > 2 ? substr(s, p - 2, 1) : ""
-    if (!(c == "" || c ~ /[ \t({=>&|?:,\[]/) || !(a == "" || a ~ /[ \t\/>]/)) return 0
+  if (has_jsx() && b == "<") {
+    if (!jsx_tag(i, p, length(name))) return 0
   } else {
     if (a != "(") return 0
     if (rtrim(pre) ~ /\.$/ || pre ~ /(^|[^A-Za-z0-9_$])(def|function)[ \t*]*$/) return 0
     if (ltrim(pre) == "" && i > 1 && rtrim(L[i - 1]) ~ /\.$/) return 0
     if (lang == "js" && signature(i, p + length(name))) return 0
+    if (has_jsx() && jsx_text(i, p)) return 0
   }
-  if (name in BAD) return 0
-  for (d = 1; d <= nd_[path]; d++) if (FROM[d] <= i && i <= TO[d] && HDR[d] != "") {
-    text = HDR[d]
-    c = occ(text, name, hat)
-    while (c > 0) { if (substr(text, hat[c] + length(name), 1) != "(") return 0; c-- }
-  }
-  if (lang == "js" && index(s, "=>")) {    # "(save) => save()" names a parameter
-    c = occ(s, name, hat)
-    while (c > 0) { x = hat[c] + length(name); if (substr(s, x, 1) != "(" && substr(s, hat[c] - 1, 1) != "<") return 0; c-- }
-  }
+  if ((name in BAD) || loose(name)) return 0
   dp = DP[lang, name]; dl = DL[lang, name]; text = defline(dp, dl)
   if (DNAME[lang, name] ~ /\./) return 0
   if (lang == "py" && text !~ /^(async[ \t]+)?(def|class)[ \t]/) return 0
@@ -463,16 +529,20 @@ function one_name(i, name, real, t_,   m, at, k, c, d, p) {
     if (length(L[i]) > 1000) break
   }
 }
-function links_file(   i, d, k, s, p, key, name, m, at, best, c, use, text, inside, nw, words, y, t, x, seen, cnt, def_w) {
+function aliased(i, y,   m, src, k) {
+  m = split(AL[y], src, " ")
+  for (k = 1; k <= m; k++) if (known(src[k])) one_name(i, y, src[k])
+}
+function links_file(   i, d, k, s, p, key, name, m, at, best, c, use, text, inside, nw, words, y, t, x, seen, cnt) {
   if (!(path in LANG)) return
   lang = LANG[path]
   split("", BAD); split("", GOOD); split("", AL); split("", ALINE); split("", SKIPAT); split("", CFIRST); split("", CCLASS)
-  split("", CORDER); split("", DEFW); ncallee = 0; ntarget = 0
+  split("", CORDER); split("", DEFW); split("", IMP); split("", LOOSE); ncallee = 0; ntarget = 0
   read_file()
   spans()
+  if (has_jsx()) read_jsx()
   for (d = 1; d <= nd_[path]; d++) {
     i = dline[path, d]; name = dname[path, d]; sub(/^class /, "", name); key = key_of(name, lang); s = L[i]
-    ISDEF[path, i] = 1
     if (name == W || (lang != "sh" && substr(name, length(name) - length(W)) == "." W)) { TARGET[++ntarget] = d }
     if (key == W || name == W) DEFW[i] = 1
     # where the defined name itself stands
@@ -482,8 +552,8 @@ function links_file(   i, d, k, s, p, key, name, m, at, best, c, use, text, insi
   }
   if (lang != "sh") for (i = 1; i <= n; i++) {
     if (com[i] || ms[i] || blk[i] || length(L[i]) > 1000) continue
-    if (read_import(L[i])) { read_alias(L[i], i); continue }
-    rebound(L[i], i, (path, i) in ISDEF)
+    # a line that is only an import binds no other name
+    if (read_import(L[i]) && L[i] ~ (lang == "py" ? "^[^;]*$" : "[\"'][ \t)]*;?[ \t]*(//.*)?$")) IMP[i] = 1
     read_alias(L[i], i)
   }
   cnt["comment"] = cnt["variable"] = 0
@@ -497,7 +567,7 @@ function links_file(   i, d, k, s, p, key, name, m, at, best, c, use, text, insi
         if (length(s) > 1000) break
       }
     }
-    for (y in AL) if (AL[y] == W && !com[i] && index(s, y)) {
+    for (y in AL) if (index(AL[y], " " W " ") && !com[i] && index(s, y)) {
       m = occ(s, y, at)
       for (k = 1; k <= m; k++) if (!index(SKIPAT[i], " " y "@" at[k] " ")) { best = better(best, "M"); use = y }
     }
@@ -511,17 +581,16 @@ function links_file(   i, d, k, s, p, key, name, m, at, best, c, use, text, insi
     for (d = 1; d <= ntarget; d++) if (FROM[TARGET[d]] <= i && i <= TO[TARGET[d]]) inside = 1
     if (!inside || com[i]) continue
     split("", seen)
-    if (length(s) <= 1000) nw = split(s, words, /[^A-Za-z0-9_]+/)
-    else nw = 0
+    nw = split(substr(s, 1, 1000), words, /[^A-Za-z0-9_]+/)    # a longer line is maybe (classify)
     for (k = 1; k <= nw; k++) {
       x = words[k]
       if (x == "" || (x in seen)) continue
       seen[x] = 1
       if ((lang SUBSEP x) in nd_key) one_name(i, x, x)
-      if (x in AL) one_name(i, x, AL[x])
+      if (x in AL) aliased(i, x)
     }
     for (x in ODD) if (index(x, lang SUBSEP) == 1) { y = substr(x, length(lang SUBSEP) + 1); if (index(s, y)) one_name(i, y, y) }
-    for (y in AL) if (y ~ /\$/ && index(s, y)) one_name(i, y, AL[y])
+    for (y in AL) if (y ~ /\$/ && index(s, y)) aliased(i, y)
   }
   for (c in cnt) if (cnt[c]) print "skip\t" c "\t" path "\t" cnt[c]
   for (k = 1; k <= ncallee; k++) {
@@ -529,7 +598,6 @@ function links_file(   i, d, k, s, p, key, name, m, at, best, c, use, text, insi
     t = nd["x", lang, name] == 1 ? DP[lang, name] ":" DL[lang, name] : nd["x", lang, name] " definitions"
     print "callee\t" (CCLASS[CORDER[k]] == "S" ? "sure" : "maybe") "\t" path ":" FROM[d] "\t" name "\t" t "\t" i
   }
-  for (i = 1; i <= n; i++) delete ISDEF[path, i]
 }
 BEGIN { FS = "\t"; W = ENVIRON["W"] }
 FILENAME == ARGV[1] {

@@ -195,8 +195,8 @@ from pkg.tools import clean as tidy
 class Box:
     def fill(self):
         load("x")
-        self.load("y")
-        handlers = [load]
+        pass
+        pass
         print("call load() now")
         return 1  # load(1)
         # load(2)
@@ -209,8 +209,6 @@ PY
 caller^sure^./pkg/tools.py^11^main^clean(load("a"))
 caller^maybe^./app.py^1^(top level)^from pkg.tools import load
 caller^sure^./app.py^6^fill^load("x")
-caller^maybe^./app.py^7^fill^self.load("y")
-caller^maybe^./app.py^8^fill^handlers = [load]
 caller^maybe^./app.py^9^fill^print("call load() now")
 caller^maybe^./app.py^10^fill^return 1  # load(1)
 caller^sure^./app.py^15^go^return load(4)
@@ -280,8 +278,8 @@ export { Card as Panel }
 export default function View({
   items,
 }: Props) {
-  items.map(format)
-  obj.format(1)
+  items.map(x)
+  obj.other(1)
   /* c8 ignore */ format(1);
   /*
    * format(2)
@@ -299,8 +297,6 @@ JS
 caller^sure^./src/format.ts^8^Card^return format(a)
 ${m}1^(top level)^import { format, Card } from './format'
 ${m}2^(top level)^as pretty: const { format: pretty } = require('./format')
-${m}8^View^items.map(format)
-${m}9^View^obj.format(1)
 ${s}10^View^/* c8 ignore */ format(1);
 ${s}13^View^*/ format(3);
 ${s}15^View^* format()
@@ -310,11 +306,87 @@ skip^comment^./src/view.tsx^2" ./src/format.ts ./src/view.tsx
   links Card "
 ${m}1^(top level)^import { format, Card } from './format'
 ${m}3^(top level)^also look up Panel: export { Card as Panel }
-${s}19^View^return <Card a=\"1\" />
+${m}19^View^return <Card a=\"1\" />
 callee^sure^./src/format.ts:4^format^./src/format.ts:1^8" ./src/format.ts ./src/view.tsx
   links View "
-callee^sure^./src/view.tsx:5^format^./src/format.ts:1^8
-callee^sure^./src/view.tsx:5^Card^./src/format.ts:4^19" ./src/format.ts ./src/view.tsx
+callee^sure^./src/view.tsx:5^format^./src/format.ts:1^10
+callee^maybe^./src/view.tsx:5^Card^./src/format.ts:4^19" ./src/format.ts ./src/view.tsx
+}
+
+# a property or a value anywhere in a file makes its plain calls maybe
+test_links_other_uses_demote() {
+  links_dir
+  printf 'def load():\n    pass\n' > t.py
+  printf 'from t import load\nload()\nself.load("y")\n' > a.py
+  printf 'from t import load\nload()\nhandlers = [load]\n' > b.py
+  printf 'from t import load\nload()  # load later\nx = "load it"\n' > c.py
+  links load '
+caller^maybe^./a.py^1^(top level)^from t import load
+caller^maybe^./a.py^2^(top level)^load()
+caller^maybe^./a.py^3^(top level)^self.load("y")
+caller^maybe^./b.py^1^(top level)^from t import load
+caller^maybe^./b.py^2^(top level)^load()
+caller^maybe^./b.py^3^(top level)^handlers = [load]
+caller^maybe^./c.py^1^(top level)^from t import load
+caller^sure^./c.py^2^(top level)^load()  # load later
+caller^maybe^./c.py^3^(top level)^x = "load it"' ./t.py ./a.py ./b.py ./c.py
+}
+
+# a name bound in any way hides the function
+test_links_hidden_names() {
+  links_dir
+  local body i=0 rows='' files=()
+  printf 'export function format() {}\nexport function save() {}\n' > f.js
+  for body in 'xs.map((format) => {\n  format(1)\n})' 'xs.forEach(function (format) { format(2) })' \
+      'const {\n    format,\n  } = useStore()\n  format()' 'let a, format\nformat()'; do
+    i=$((i + 1)); printf "import { format } from './f'\n$body\n" > j$i.js; files+=(./j$i.js)
+  done
+  local got; got="$(links_out awk format ./f.js "${files[@]}")" || fail "$(cat "$TMP/links.err")"
+  ! grep -q $'^caller\tsure' <<<"$got" || fail "$got"
+  printf 'def load():\n    pass\n' > t.py
+  i=0; files=()
+  for body in 'map(lambda load: load(1), ys)' '[load() for load in fs]' 'load, b = pick()\nload()' \
+      'load: Callable = pick()\nload()' 'if (load := pick()):\n    load()' 'for load in fs:\n    load()'; do
+    i=$((i + 1)); printf "from t import load\n$body\n" > p$i.py; files+=(./p$i.py)
+  done
+  for a in awk "busybox awk"; do
+    command -v "${a%% *}" >/dev/null || continue
+    got="$(links_out "$a" load ./t.py "${files[@]}")" || fail "$(cat "$TMP/links.err")"
+    ! grep -q $'^caller\tsure' <<<"$got" || fail "$a: $got"
+    [[ "$(grep -c ^caller <<<"$got")" -ge 11 ]] || fail "$a: $got"
+  done
+}
+
+test_links_alias_forms() {
+  links_dir
+  printf 'export function clean() {}\nexport function load() {}\n' > f.ts
+  printf 'if (a) {\n  fn = clean\n} else {\n  fn = load\n}\nfn()\n' > a.ts
+  printf 'import {\n  a,\n  load as fmt\n} from "./f"\nfmt(1)\n' > b.ts
+  printf 'const g: (x: A) => B = load\ng(1)\n' > c.ts
+  printf 'const {\n  load: pretty,\n} = require("./f")\npretty(2)\n' > d.ts
+  printf 'h = load ? load : x\nh()\n' > e.ts
+  links load '
+caller^maybe^./a.ts^2^(top level)^as fn: fn = clean
+caller^maybe^./a.ts^4^(top level)^as fn: fn = load
+caller^maybe^./a.ts^6^(top level)^as fn: fn()
+caller^maybe^./b.ts^3^(top level)^as fmt: load as fmt
+caller^maybe^./b.ts^5^(top level)^as fmt: fmt(1)
+caller^maybe^./c.ts^1^(top level)^as g: const g: (x: A) => B = load
+caller^maybe^./c.ts^2^(top level)^as g: g(1)
+caller^maybe^./d.ts^2^(top level)^as pretty: load: pretty,
+caller^maybe^./d.ts^4^(top level)^as pretty: pretty(2)
+caller^maybe^./e.ts^1^(top level)^as h: h = load ? load : x
+caller^maybe^./e.ts^2^(top level)^as h: h()' ./f.ts ./a.ts ./b.ts ./c.ts ./d.ts ./e.ts
+  # typed, in Python
+  printf 'def load():\n    pass\n' > t.py
+  printf 'cb: Callable = load\ncb()\nif x: k = load\nk()\nm = load if x else None\nm()\n' > a.py
+  links load '
+caller^maybe^./a.py^1^(top level)^as cb: cb: Callable = load
+caller^maybe^./a.py^2^(top level)^as cb: cb()
+caller^maybe^./a.py^3^(top level)^as k: if x: k = load
+caller^maybe^./a.py^4^(top level)^as k: k()
+caller^maybe^./a.py^5^(top level)^as m: m = load if x else None
+caller^maybe^./a.py^6^(top level)^as m: m()' ./t.py ./a.py
 }
 
 test_links_js_maybe_rules() {
@@ -419,4 +491,118 @@ test_links_hard_input() {
 caller^sure^./a.sh^2^(top level)^f
 caller^sure^./b.sh^2^(top level)^f' ./a.sh ./empty.sh ./plain.txt ./b.sh
   links nobody '' ./a.sh
+}
+
+# a signature over several lines does not end the function at its "}"
+test_links_long_signatures() {
+  links_dir
+  printf 'export function g() {}\n' > g.ts
+  local body
+  for body in '}: Props) { // render\n  g()\n}' '}: Props)\n{\n  g()\n}' '}: Props): Promise<\n  X\n> {\n  g()\n}' \
+      '}: P) => a &&\n  g()'; do
+    printf "import { g } from './g'\nexport function A({\n  items,\n$body\n" > a.ts
+    local got; got="$(links_out awk A ./g.ts ./a.ts)" || fail "$(cat "$TMP/links.err")"
+    grep -q $'^callee\tsure\t./a.ts:2\tg\t' <<<"$got" || fail "$body: $got"
+  done
+}
+
+# text on a page is not a call
+test_links_jsx_text() {
+  links_dir
+  printf 'export function format() {}\n' > f.ts
+  cat > v.tsx <<'JS'
+import { format } from './f'
+const a = <p>call format(x) now</p>
+const b = (
+  <div title="t">
+    Don't <b>stop</b>
+    call format(x) now
+    <br />
+    or (see format(x))
+  </div>
+)
+const c = <p>{format(1)}</p>
+const d = <a onClick={() => format(2)} />
+format(3)
+JS
+  printf 'export const Card = () => null\n' > c.tsx
+  printf "import { Card } from './c'\nconst e = <Card a=\"1\">x</Card>\n" > w.tsx
+  links Card '
+caller^maybe^./w.tsx^1^(top level)^import { Card } from '"'"'./c'"'"'
+caller^sure^./w.tsx^2^(top level)^const e = <Card a="1">x</Card>' ./c.tsx ./w.tsx
+  local m='caller^maybe^./v.tsx^' s='caller^sure^./v.tsx^'
+  links format "
+${m}1^(top level)^import { format } from './f'
+${m}2^(top level)^const a = <p>call format(x) now</p>
+${m}6^b^call format(x) now
+${m}8^b^or (see format(x))
+${s}11^(top level)^const c = <p>{format(1)}</p>
+${s}12^(top level)^const d = <a onClick={() => format(2)} />
+${s}13^(top level)^format(3)" ./f.ts ./v.tsx
+}
+
+# quoted places in Bash and Python that looked like code; heredoc end words of any shape
+test_links_quoted_corners() {
+  links_dir
+  cat > a.sh <<'SH'
+say() { :; }
+cat <<'---'
+say
+---
+cat <<-'E O'
+say
+E O
+[[ $x =~ (say |b) ]]
+echo ${x:-a; say }
+[[ -n $(say) ]]; say
+SH
+  local m='caller^maybe^./a.sh^'
+  links say "
+${m}3^(top level)^say
+${m}6^(top level)^say
+${m}8^(top level)^[[ \$x =~ (say |b) ]]
+${m}9^(top level)^echo \${x:-a; say }
+caller^sure^./a.sh^10^(top level)^[[ -n \$(say) ]]; say" ./a.sh
+  printf 'def load():\n    pass\nx = "abc \\\nload() "\nload()\n' > b.py
+  links load '
+caller^maybe^./b.py^4^(top level)^load() "
+caller^sure^./b.py^5^(top level)^load()' ./b.py
+}
+
+# Bash code after a function is not inside it; a long line still gives its callees, as maybe
+test_links_sh_after_and_long() {
+  links_dir
+  printf 'say() { :; }\nf() {\n  :\n}\nsay\narr=(\n  x\n)\nsay\n' > a.sh
+  links say '
+caller^sure^./a.sh^5^(top level)^say
+caller^sure^./a.sh^9^(top level)^say' ./a.sh
+  { printf 'g() { :; }\nf() {\n  g; : '; printf '%01000d\n}\n' 0; } > b.sh
+  links f 'callee^maybe^./b.sh:2^g^./b.sh:1^3' ./b.sh
+}
+
+# one fixture for each sure rule of the plan that nothing else holds
+test_links_sure_rules_held() {
+  links_dir
+  printf 'say() { :; }\n# out=$(say)\n' > a.sh
+  links say 'caller^maybe^./a.sh^2^(top level)^# out=$(say)' ./a.sh
+  # a definition at column 0 inside an open string ends the function around it
+  printf 'def g():\n    pass\ndef f():\n    s = """\ndef h():\n"""\n    g()\n' > b.py
+  links g 'caller^sure^./b.py^7^h^g()' ./b.py
+  printf 'a.run = function () {}\nrun()\n' > c.js
+  links run 'caller^maybe^./c.js^2^(top level)^run()' ./c.js
+  printf 'def out():\n    def inner():\n        pass\n' > d.py
+  printf 'from d import inner\ninner()\n' > e.py
+  links inner '
+caller^maybe^./e.py^1^(top level)^from d import inner
+caller^maybe^./e.py^2^(top level)^inner()' ./d.py ./e.py
+  { printf 'say() { :; }\nsay '; printf '%01000d\n' 0; } > f.sh
+  local got; got="$(links_out awk say ./f.sh)" || fail "$(cat "$TMP/links.err")"
+  [[ "$got" == $'caller\tmaybe\t./f.sh\t2\t'* ]] || fail "$got"
+  # a method written over a "{" is not a call, and a chain that goes on from the line before is not one either
+  printf 'function save() {}\nx.\n  save()\n' > g.js
+  printf 'function put() {}\ninterface S {\n  put(a): void\n}\nput()\n' > h.ts
+  links save 'caller^maybe^./g.js^3^(top level)^save()' ./g.js
+  links put '
+caller^maybe^./h.ts^3^(top level)^put(a): void
+caller^maybe^./h.ts^5^(top level)^put()' ./h.ts
 }
