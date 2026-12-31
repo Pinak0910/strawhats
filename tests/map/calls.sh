@@ -268,3 +268,9 @@ test_calls_e2e_py() {
 test_calls_e2e_js() {
   e2e a.ts $'function helper() {}\nfunction greet() {\n  helper()\n}\nfunction main() {\n  greet()\n}' 6
 }
+test_calls_sparse_skipped_files_are_named() {
+  calls_repo; mkdir core app; mv a.sh core/lib.sh; echo greet > app/use.sh; echo other > app/other.sh
+  git add -A; git commit -q -m sparse; git sparse-checkout set core
+  [[ ! -e app/use.sh ]] || fail "app/use.sh should be outside the sparse checkout"
+  calls greet; assert_rc 0; assert_has 'not read: app/use.sh'; assert_lacks 'app/other.sh'
+}
