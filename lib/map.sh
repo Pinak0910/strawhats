@@ -304,10 +304,11 @@ map_find() {
 
 # ---------- calls ----------
 # map_calls <function>: who calls it and what it calls, searched now; nothing is stored. scan.awk finds the
-# definitions, git grep narrows the files, links.awk classifies the matches, the last awk prints.
-# Limits: callers 4,000 bytes, calls 2,000, definitions 1,000; sure sorts first, so maybe is cut first
+# definitions, git grep narrows the files, links.awk classifies the matches, the last awk prints. A second links.awk
+# run (DYN=1) reads every known file for calls through a run-time value, which no name search can find.
+# Limits: callers 4,000 bytes, calls 2,000, definitions and unresolved calls 1,000; sure sorts first, so maybe is cut first
 map_calls() {
-  local name="${1#class }" w all found targets raw kept files unread skipped held blobs missing notread rows="" godef isfile="" callers callees skips
+  local name="${1#class }" w all found targets raw kept files unread skipped held blobs missing notread rows="" godef isfile="" callers callees skips dynfiles dyn=""
   [[ -n "$name" ]] && (( ${#name} <= 100 )) && ! has_ctl "$name" || die "$CALLS_USAGE"
   [[ "$name" != *.go ]] || die "map calls does not read Go: give a function name, not a file"
   # asked before leaving the caller's folder; refused below only when no function has the name
@@ -348,10 +349,13 @@ map_calls() {
   # outside a sparse checkout there is no file to read: the index says which hold the name (all, if it cannot)
   skipped="$(git ls-files -t -z | tr '\n\0' '\001\n' | sed -n 's/^S //p')" || die "search failed"
   if [[ -n "$skipped" ]]; then
-    held="$({ GIT_NO_LAZY_FETCH=1 "${grep[@]}" --cached -e "$w" || [[ $? == 1 ]]; } | tr '\n\0' '\001\n')" || held="$skipped"
     # git grep leaves out a blob that a partial clone lacks: those files are named too, and nothing is fetched
     blobs="$(git ls-files -t -s -z | tr '\n\0' '\001\n' | sed -n 's/^S 1[02][0-7]* \([0-9a-f]*\) [0-3]\t/\1 /p')" || die "search failed"
     missing="$(printf '%s\n' "$blobs" | awk 'NF { print $1 }' | GIT_NO_LAZY_FETCH=1 git cat-file --batch-check)" || die "search failed"
+    # git's "unable to read" for those blobs is dropped, as their files are named; anything else it says is kept
+    held="$({ { GIT_NO_LAZY_FETCH=1 "${grep[@]}" --cached -e "$w" 2>&1 >&3 || [[ $? == 1 ]]; } \
+      | { grep -vF -f <(awk '$2 == "missing" { print "unable to read " $1 }' <<< "$missing") >&2 || true; }; } 3>&1 \
+      | tr '\n\0' '\001\n')" || held="$skipped"
     held+=$'\n'"$(awk 'FILENAME == ARGV[1] { if ($2 == "missing") gone[$1]; next }
       $1 in gone { print substr($0, index($0, " ") + 1) }' <(printf '%s\n' "$missing") <(printf '%s\n' "$blobs"))" || die "search failed"
     skipped="$(awk 'FILENAME == ARGV[1] { held[$0]; next } $0 in held' <(printf '%s\n' "$held") <(printf '%s\n' "$skipped"))" \
@@ -365,7 +369,7 @@ map_calls() {
     END { if (n) print "not read: " out (n > 3 ? " (+" n - 3 " files)" : "") }' \
     <(printf '%s\n' "$files") <(printf '%s\n%s\n%s\n' "$raw" "$unread" "$skipped" | awk '!seen[$0]++'))" || die "search failed"
   [[ -z "$files" ]] \
-    || rows="$(printf '%s\n' "$files" | tr '\n' '\0' | W="$w" xargs -0 awk -f "$MAP_LIB/links.awk" "$MAP_DEFS" | tr -d '\000')" \
+    || rows="$(printf '%s\n' "$files" | tr '\n' '\0' | DYN= W="$w" xargs -0 awk -f "$MAP_LIB/links.awk" "$MAP_DEFS" | tr -d '\000')" \
     || die "search failed"
 
   if [[ -z "$rows" && $'\n'"$targets" != *$'\n'def$'\t'* ]]; then
@@ -373,6 +377,20 @@ map_calls() {
     [[ -z "$godef" ]] || die "$name is defined only in Go ($godef): map calls does not read Go"
     die "no function called $name in Bash, Python or JS/TS files${notread:+; $notread} (exact case; try: strawhats map find $name)"
   fi
+
+  # calls through a run-time value. A failure here must not read as "no unresolved calls"
+  dynfiles="$(awk -F '\t' '$2 == 0 { print $1 }' "$MAP_DEFS")" || die "search failed"
+  [[ -z "$dynfiles" ]] \
+    || dyn="$(printf '%s\n' "$dynfiles" | tr '\n' '\0' | DYN=1 W= xargs -0 awk -f "$MAP_LIB/links.awk" "$MAP_DEFS" | tr -d '\000')" \
+    || die "search failed"
+  # order: rows that are not caps only; then files that hold or define the name, then a defining file's folder and its
+  # parents, then the rest; then path and line
+  [[ -z "$dyn" ]] || dyn="$(awk -F '\t' '
+    FILENAME == ARGV[1] { holds[$0]; next }
+    FILENAME == ARGV[2] { if ($1 == "def") { holds[$2]; d = $2; while (sub(/\/[^\/]*$/, "", d)) near[d] }; next }
+    $1 == "dyn" { d = $2; sub(/\/[^\/]*$/, "", d); print $6 "\t" ($2 in holds ? 0 : d in near ? 1 : 2) "\t" $0 }' \
+    <(printf '%s\n' "$files") <(printf '%s\n' "$targets") <(printf '%s\n' "$dyn") \
+    | sort -t $'\t' -k1,1n -k2,2n -k4,4 -k5,5n | cut -f3-)" || die "search failed"
 
   # sorted before anything is printed: a failure here must not read as "none found"
   callers="$(printf '%s\n' "$rows" | { grep '^caller' || [[ $? == 1 ]]; } | sort -t $'\t' -k2,2r -k3,3 -k4,4n)" \
@@ -382,7 +400,7 @@ map_calls() {
   skips="$(printf '%s\n' "$rows" | { grep '^skip' || [[ $? == 1 ]]; })" || die "search failed"
 
   {
-    printf '%s\n' "$targets" "$callers" "$callees" "$skips"
+    printf '%s\n' "$targets" "$callers" "$callees" "$skips" "$dyn"
   } | NAME="$name" W="$w" NOTREAD="$notread" awk -F '\t' "$MAP_AWK"'
     function path(p) { sub(/^\.\//, "", p); return p }
     function counts(s, m) { return "(" s + 0 " sure, " m + 0 " maybe):" }
@@ -398,18 +416,33 @@ map_calls() {
       if ($2 == "sure") sure[t]++
     }
     $1 == "skip" { skip[$2] += $4 }
+    $1 == "dyn" { put("u", "  " path($2) ":" $3 " in " $4 ": " $5); ufile[total["u"]] = path($2) }
     END {
       print "calls: " ENVIRON["NAME"]
       nd = total["d"] + 0
       if (!nd) print "defined: not found in Bash, Python or JS/TS files" (ingo == "" ? "" : " (defined in Go: " ingo ")")
       else if ((left = show("d", 1000)) > 0) more(left, "definitions")
 
-      nc = total["c"] + 0
-      if (!nc) print "callers: none found. This can miss some: calls by a name built at run time, a default import under another name, or files not read. Check before you change or delete it."
+      nc = total["c"] + 0; nu = total["u"] + 0
+      if (!nc) print "callers: none found. This can miss some: calls by a name built at run time or held in a variable or attribute, a default import under another name, or files not read. Check before you change or delete it." (nu ? " See unresolved calls below." : "")
       else {
         print "callers " counts(csure, nc - csure)
         if ((left = show("c", 4000)) > 0) {
           s = csure - (nc - left); more(left, "callers (" (s > 0 ? s : 0) " sure)")
+        }
+      }
+
+      # calls through a value: no name to go by, so never sure or maybe. The cut ones are counted per file
+      if (nu) {
+        print "unresolved calls (" nu "), not known to call " ENVIRON["NAME"] "; calls through attributes and some other forms are not shown:"
+        if ((left = show("u", 1000)) > 0) {
+          for (j = nu - left + 1; j <= nu; j++) if (!(ufile[j] in per)) { per[ufile[j]] = 0; order[++nf] = ufile[j] }
+          for (j = nu - left + 1; j <= nu; j++) per[ufile[j]]++
+          line = ""
+          for (j = 1; j <= nf && j <= 8; j++) line = line (j > 1 ? ", " : "") order[j] " (" per[order[j]] ")"
+          for (; j <= nf; j++) other += per[order[j]]
+          if (nf > 8) line = line ", +" nf - 8 " files (" other ")"
+          print "  cut: " left " more in: " line
         }
       }
 
@@ -572,7 +605,7 @@ cmd_map() {
   # Note text must never reach a child's environment (one string over 128 KB and no program starts). A name the
   # caller exported stays exported when assigned here, local or not, so un-export every name this file assigns
   set +a
-  export -n MAP_FORMAT MAP_LIMIT FIND_LIMIT CALLS_USAGE MAP_DEFS name all targets raw kept unread skipped held notread rows godef isfile grep callers callees skips top CTL C1 MAP_LIB MAP_AWK MAP_COMMON MAP_MAIN MAP_DIR NOTES TOP blobs missing wait \
+  export -n MAP_FORMAT MAP_LIMIT FIND_LIMIT CALLS_USAGE MAP_DEFS name all targets raw kept unread skipped held notread rows godef isfile grep callers callees skips dynfiles dyn top CTL C1 MAP_LIB MAP_AWK MAP_COMMON MAP_MAIN MAP_DIR NOTES TOP blobs missing wait \
     MAP_BAD MAP_SNAP FTOP FREL ERR CLEAN MAP_TMP MAP_LOCK abs base bytes common cur date dir epoch errors files \
     first found from hashes hit i ignored k line lines list lock n names notes now out p path paths piece \
     rc reason reasons rels scan seen starts state stop t tracked text texts w what who word d
