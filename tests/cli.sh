@@ -526,7 +526,11 @@ test_brief_talk_shows_every_decision_and_hand_text() {
   "$SH" say luffy usopp $'- DECISION: said-bullet'
   "$SH" say usopp zoro "hidden-two"
   printf '\nafter-hidden-note\n' >> "$SD/DISCUSSION.md"
+  # only the exact template lines are skipped, not hand text that starts like them
+  printf '\n# Discussion about auth\n\nProposals, critiques and decisions. Also keep v1.\n' >> "$SD/DISCUSSION.md"
   run "$SH" brief franky; assert_rc 0
+  assert_has "# Discussion about auth"; assert_has "Proposals, critiques and decisions. Also keep v1."
+  assert_lacks "# Discussion — "; assert_lacks "Newest at the bottom."
   local w; for w in unsigned-note bold-decision bullet-decision "## Huddle outcome" huddle-text later-text said-bold said-bullet after-hidden-note \
     "(2 entries between others not shown) all: $SD/DISCUSSION.md"; do assert_has "$w"; done
   assert_lacks hidden-one; assert_lacks hidden-two

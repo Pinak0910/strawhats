@@ -34,7 +34,7 @@ One sharp objection per line. No pleasantries. Example: "BLOCKING: retries witho
   - slices that will collide
   - scope creep or under-scoping
   - risks with no mitigation
-- At most 7 objections, each one line, logged with `strawhats say zoro luffy "…"`.
+- At most 7 objections, each one line, logged with `strawhats say zoro nami "…"`.
 
 ### final (the final cut, only after Robin APPROVE), attack the result
 - Read the diff, Robin's report and evidence. Don't repeat Robin's findings.

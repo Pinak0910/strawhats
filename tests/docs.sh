@@ -232,6 +232,8 @@ test_doc_brief() {
   local a m
   for a in "${SAILORS[@]}"; do m="$(basename "$a" .md)"; need "$a" "First run \`strawhats brief $m\`" "If \`brief\` fails" "talk format"; done
   need skills/go/SKILL.md 'first run `strawhats brief <name>`' 'strawhats brief <name> --full' "log every DECISION in DISCUSSION.md before you spawn"
+  need skills/go/SKILL.md 'pasted in unless they were said to that member or to `all`'
+  need agents/zoro.md 'strawhats say zoro nami'
   need CREW.md "## Talk format" "Never shorten an error message"
   need README.md "strawhats brief <member> [--full]" "STRAWHATS_BRIEF_LESSONS"
   need agents/nami.md '`### Interface`' '`### Slice F (Franky)`'
