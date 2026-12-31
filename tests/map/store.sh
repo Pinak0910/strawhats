@@ -117,13 +117,25 @@ plant() {
 test_refused_tracked_map() {
   new_repo; put a.sh; plant .strawhats/map; git add -f .strawhats/map/notes; git commit -qm shipped; cp "$(notes_file)" before
   refused "git tracks"; cmp -s before "$(notes_file)" || fail "a shipped map was written to"
+  assert_has "only if the notes are yours"; assert_has "git -C '$R' rm -r --cached .strawhats/map"
+  git -C "$R" rm -q -r --cached .strawhats/map; m a.sh; assert_has planted
+}
+test_refused_submodule_map() {
+  new_repo; put a.sh; local lib; lib="$(mktemp -d "$TMP/lib.XXXXXX")"; git init -q -b main "$lib"; plant "$lib/map"
+  git -C "$lib" add -A; git -C "$lib" commit -qm shipped
+  git -c protocol.file.allow=always submodule --quiet add "$lib" .strawhats >/dev/null 2>&1 || fail "submodule add"
+  git commit -qm sub; cp "$(notes_file)" before
+  refused "git tracks .strawhats itself"; cmp -s before "$(notes_file)" || fail "a shipped map was written to"
+  assert_has "only if the notes are yours"; assert_has "git -C '$R' rm -r --cached .strawhats"
+  git -C "$R" rm -q -r --cached .strawhats; m a.sh; assert_has planted
 }
 test_refused_linked_map() {
   local what other
-  for what in .strawhats .strawhats/map .strawhats/map/notes; do
+  for what in .strawhats empty .strawhats/map .strawhats/map/notes; do
     new_repo; put a.sh; other="$(mktemp -d "$TMP/other.XXXXXX")"
     case "$what" in
       .strawhats) plant "$other/map"; ln -s "$other" .strawhats;;
+      empty) ln -s "$other" .strawhats;;   # nothing there yet: not even map/ may be made through the link
       .strawhats/map) plant "$other"; mkdir .strawhats; ln -s "$other" .strawhats/map;;
       *) plant "$other"; mkdir -p .strawhats/map; ln -s "$other/notes" .strawhats/map/notes;;
     esac

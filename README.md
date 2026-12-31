@@ -243,7 +243,7 @@ note: the corrected note
 NOTES
 ```
 
-- A path is absolute or relative to the current folder, and each checkout has its own version of a file. Give a worktree's absolute path: `map <file>` and `noted:` show the absolute path of the file they read.
+- A path is absolute or relative to the current folder, and each checkout has its own version of a file. Give the file's absolute path in your worktree: `map <file>` and `noted:` show the absolute path of the file they read.
 - A note has at most 40 words and 400 bytes. One bad block and nothing is written; all problems are listed.
 - A file has one current note per version. A second one is refused unless the block has `replace:`, and the old row and the reason are kept. An `OLD` note needs no `replace:`.
 - A note belongs to the file's exact contents. `OLD` means the file changed since it was written. A file renamed and edited has no note.
@@ -251,7 +251,7 @@ NOTES
 - Limits: the function list and the index stop at 6,000 bytes, `find` at 3,000 bytes of names and 3,000 of notes. A `cut:` line says what is left out.
 - Refused: git-ignored files, symlinks, folders, files outside the repository, and any use in a submodule or bare repository.
 
-Notes live in `.strawhats/map/notes` in the main checkout: shared by all worktrees, never committed, kept across runs. The first line is `strawhats-map 1`; an older strawhats refuses to write to a newer format. Delete `.strawhats/map/` to start over. A map that git tracks, or a symlinked `.strawhats`, map folder or notes file, is not trusted: notes are not shown, and nothing is written.
+Notes live in `.strawhats/map/notes` in the main checkout: shared by all worktrees, never committed, kept across runs. The first line is `strawhats-map 1`; an older strawhats refuses to write to a newer format. Delete `.strawhats/map/` to start over. A map that git tracks (also when `.strawhats` is a submodule), or a symlinked `.strawhats`, map folder or notes file, is not trusted: notes are not shown, and nothing is written.
 
 One writer at a time: if you see `the map is locked; nothing was written` and no `strawhats map` is running, remove the lock with the `rm` command the message prints.
 
