@@ -1,7 +1,7 @@
 # Changelog
 
 ## 0.10.0
-- Added: `strawhats map`, the crew's code memory. `map <file>` prints a file's functions with line numbers and a crewmate's note; `map` and `map find <word>` search the notes; `map note <member>` saves them. Re-run `install.sh` after updating, or the old agents and skills stay cached.
+- Added: `strawhats map`, the crew's code memory. `map <file>` prints a file's functions with line numbers and a crewmate's note; `map` lists the notes, `map find <word>` searches function names and notes, and `map note <member>` saves notes. Re-run `install.sh` after updating, or the old agents and skills stay cached.
 - Changed: members look at the map before reading a large file, and update notes before handing over.
 
 ## 0.9.0
