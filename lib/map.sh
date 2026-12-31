@@ -113,7 +113,6 @@ map_keep() {
   tr '\n\0' '\001\n' | while IFS= read -r p; do
     [[ -n "$p" && -f "$p" && ! -L "$p" && -r "$p" ]] || continue
     has_ctl "$p" && continue
-    [[ "/$p/" != */.git/* ]] || continue
     d="$p"
     while [[ "$d" == */* ]]; do
       d="${d%/*}"
@@ -203,8 +202,8 @@ map_file() {
   else
     hit="$(H_NOW="$(file_hash)" P_NOW="$FREL" awk "$MAP_AWK"'
       FNR > 1 && row() {
-        if (H == ENVIRON["H_NOW"]) cur = E "\t" M "\t" P "\t" T
-        if (P == ENVIRON["P_NOW"]) old = E "\t" M "\t" P "\t" T
+        if (H "" == ENVIRON["H_NOW"]) cur = E "\t" M "\t" P "\t" T
+        if (P "" == ENVIRON["P_NOW"]) old = E "\t" M "\t" P "\t" T
       }
       END { if (cur != "") print "current\t" cur; else if (old != "") print "OLD\t" old }' "$(map_notes)")"
     if [[ -z "$hit" ]]; then
@@ -212,9 +211,9 @@ map_file() {
     else
       IFS=$'\t' read -r state epoch who path text <<< "$hit"
       date="$(date -d "@$epoch" +%F 2>/dev/null || date -r "$epoch" +%F 2>/dev/null || echo "unknown date")"
-      [[ "$path" == "$FREL" ]] || from=", written for $path"
+      [[ "$path" == "$FREL" ]] || from=", written for $path"      # never for OLD: that row is found by path
       if [[ "$state" == current ]]; then echo "note (current, $who $date$from): $text"
-      else echo "note (OLD, $who $date, the file changed since$from): $text"; fi
+      else echo "note (OLD, $who $date, the file changed since): $text"; fi
     fi
   fi
   scan="$(awk -f "$MAP_LIB/scan.awk" "$abs")" || die "could not list the functions of $FREL"
@@ -239,7 +238,7 @@ map_find() {
   if [[ "$word" =~ ([A-Za-z0-9_\$]+)[^A-Za-z0-9_\$]*$ ]]; then piece="${BASH_REMATCH[1]}"; else piece="$word"; fi
   found="$(
     cd "$TOP" || exit 1
-    { git grep -l -z -i -F -I --untracked --no-recurse-submodules -e "$piece" || [[ $? == 1 ]]; } \
+    { git grep -l -z -i -F -I --no-color --untracked --no-recurse-submodules -e "$piece" || [[ $? == 1 ]]; } \
       | map_keep | tr '\n' '\0' | xargs -0 awk -f "$MAP_LIB/scan.awk"
   )" || die "search failed"
   names="$(printf '%s\n' "$found" | W="$word" LIMIT="$FIND_LIMIT" awk -F '\t' "$MAP_AWK"'
@@ -284,8 +283,12 @@ note_clean() {
 # map_lock: one writer at a time, never broken automatically. The lock is a file made by bash itself with
 # noclobber (an exclusive create): not `mkdir`, which lets two callers both succeed with uutils coreutils
 map_lock() {
-  local lock="$MAP_DIR/lock" i=0
-  until ( set -C; : > "$lock" ) 2>/dev/null; do
+  local lock="$MAP_DIR/lock" i=0 stop=0
+  # until the lock is held and its cleanup set, a signal is only recorded: no gap in which it leaves the lock behind
+  trap 'stop=129' HUP; trap 'stop=130' INT; trap 'stop=143' TERM
+  set -C
+  until { true > "$lock"; } 2>/dev/null; do     # no subshell: it could outlive a killed writer and still lock
+    (( ! stop )) || exit "$stop"
     if (( ++i > 50 )); then
       [[ -e "$lock" ]] || die "cannot create $lock; nothing was written"
       die "the map is locked; nothing was written. If no strawhats map is running: rm '$lock'"
@@ -295,8 +298,9 @@ map_lock() {
   # only now, holding it: a refused writer must never remove another writer's lock
   MAP_TMP="$NOTES.tmp"; MAP_LOCK="$lock"
   trap 'rm -f "$MAP_TMP" "$MAP_LOCK"' EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
+  set +C
+  trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
+  (( ! stop )) || exit "$stop"
 }
 
 map_note() {
@@ -326,6 +330,8 @@ map_note() {
   local k hashes=() rels=() seen=" " text reason
   for (( k = 0; k <= i; k++ )); do
     hashes[k]=""; rels[k]=""; text="${texts[k]}"; reason="${reasons[k]}"
+    # before any message that repeats the path: it must not reach the terminal raw
+    if has_ctl "${paths[k]}"; then errors+=("line ${starts[k]}: control characters in the path"); continue; fi
     if [[ -z "$text" ]]; then errors+=("${paths[k]}: no note: line (file: on line ${starts[k]})")
     elif note_clean "${text#=}"; then texts[k]="$CLEAN"
     else errors+=("${paths[k]}: the note $ERR"); fi
@@ -338,6 +344,9 @@ map_note() {
     seen+="${hashes[k]} "
   done
 
+  # first, so that the lock and the temp file never show in git
+  mkdir -p "$MAP_MAIN/.git/info"
+  exclude_crew "$MAP_MAIN"
   mkdir -p "$MAP_DIR" || die "cannot create $MAP_DIR"
   [[ -w "$MAP_DIR" ]] || die "cannot write to $MAP_DIR"
   map_lock
@@ -346,7 +355,7 @@ map_note() {
   local cur
   for (( k = 0; k <= i; k++ )); do
     [[ -n "${hashes[k]}" ]] || continue
-    cur="$(H_NOW="${hashes[k]}" awk "$MAP_AWK"' FNR > 1 && row() && H == ENVIRON["H_NOW"] { c = M ": " T } END { print c }' "$(map_notes)")"
+    cur="$(H_NOW="${hashes[k]}" awk "$MAP_AWK"' FNR > 1 && row() && H "" == ENVIRON["H_NOW"] { c = M ": " T } END { print c }' "$(map_notes)")"
     if [[ -n "$cur" && "${reasons[k]}" == - ]]; then
       errors+=("${paths[k]}: already noted by $cur (to correct it add a line: replace: <why>)")
     elif [[ -z "$cur" && "${reasons[k]}" != - ]]; then
@@ -358,7 +367,7 @@ map_note() {
     exit 1
   fi
 
-  exclude_crew "$MAP_MAIN"
+  rm -f "$MAP_TMP"      # a leftover link would be written through
   if [[ -f "$NOTES" ]]; then
     cp "$NOTES" "$MAP_TMP"
     [[ -z "$(tail -c 1 "$MAP_TMP")" ]] || echo >> "$MAP_TMP"

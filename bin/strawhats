@@ -58,7 +58,6 @@ main_dir() { dirname "$(git rev-parse --path-format=absolute --git-common-dir)";
 exclude_crew() {   # <main checkout>: keep .strawhats/ out of git, on a line of its own, once
   local f="$1/.git/info/exclude"
   grep -qxF '/.strawhats/' "$f" 2>/dev/null && return 0
-  mkdir -p "$1/.git/info"
   [[ ! -s "$f" || -z "$(tail -c 1 "$f")" ]] || echo >> "$f"
   echo '/.strawhats/' >> "$f"
 }

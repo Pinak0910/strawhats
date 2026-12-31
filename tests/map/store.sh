@@ -73,6 +73,25 @@ test_old_revert() {
   cp v1 a.sh; shows current a.sh kiwi; m a.sh; assert_lacks plum
 }
 
+test_old_line_endings() {
+  new_repo; git config core.autocrlf true; put a.sh; noted a.sh "kiwi"
+  printf 'f_one() { :; }\r\n' > a.sh; shows OLD a.sh kiwi
+}
+# names and hashes that look like numbers are still compared as text
+test_old_numeric_names() {
+  new_repo; put 1.1 'one'; put 1.10 'ten'; noted 1.1 "kiwi"
+  m 1.10; assert_rc 0; assert_has "note: none"; assert_lacks "kiwi"
+}
+test_old_numeric_hashes() {
+  new_repo; put a.sh; mkdir -p "$SD/map" shim
+  printf 'strawhats-map 1\n1\t%040d\tusopp\tother.sh\tkiwi\t-\n' 100 > "$(notes_file)"
+  # git stand-in: the file's hash is 1e2, the same number as the row's 100
+  printf '#!/bin/sh\ncase " $* " in *" hash-object "*) printf "%%040d\\n" 0 | sed "s/000$/1e2/"; exit 0;; esac\nexec %s "$@"\n' "$(command -v git)" > shim/git
+  chmod +x shim/git; export PATH="$R/shim:$PATH"
+  m a.sh; assert_rc 0; assert_has "note: none"; assert_lacks "kiwi"
+  noted a.sh "plum"
+}
+
 test_worktrees() {
   new_repo; put a.sh; git add -A; git commit -qm a; git worktree add -q -b side "$R.wt"
   noted a.sh "kiwi"; cd "$R.wt"; echo '# side' >> a.sh; noted a.sh "plum"
@@ -118,17 +137,38 @@ test_lock_released() {
   note a.sh plum; assert_rc 1; [[ ! -e "$SD/map/lock" ]] || fail "lock left after a refusal"
   [[ ! -e "$SD/map/notes.tmp" ]] || fail "temp file left"
 }
-test_lock_term() {
+# env --default-signal: this suite may run in the background, where INT is ignored and bash cannot trap it
+test_lock_signals() {
   new_repo; put a.sh; noted a.sh kiwi; put b.sh 'b() { :; }'; cp "$(notes_file)" before
   mkdir shim; printf '#!/bin/sh\n: > "%s/holding"\nsleep 1\nexec %s "$@"\n' "$R" "$(command -v cp)" > shim/cp; chmod +x shim/cp
   printf 'file: b.sh\nnote: plum\n' > in
-  PATH="$R/shim:$PATH" "$SH" map note usopp < in >out 2>&1 & local p=$! i
-  for i in $(seq 1 50); do [[ -e holding ]] && break; sleep 0.1; done
-  [[ -e holding && -f "$SD/map/lock" ]] || fail "writer never held the lock: $(cat out)"
-  kill -TERM "$p"; wait "$p"; local rc=$?
-  [[ "$rc" == 143 ]] || fail "exit $rc"
-  cmp -s before "$(notes_file)" || fail "written after TERM"
-  [[ ! -e "$SD/map/lock" && ! -e "$SD/map/notes.tmp" ]] || fail "lock or temp file left"
+  local sig want p i rc
+  for sig in TERM:143 INT:130 HUP:129; do
+    want="${sig#*:}"; sig="${sig%:*}"; rm -f holding
+    PATH="$R/shim:$PATH" env --default-signal="$sig" "$SH" map note usopp < in >out 2>&1 & p=$!
+    for i in $(seq 1 50); do [[ -e holding ]] && break; sleep 0.1; done
+    [[ -e holding && -f "$SD/map/lock" ]] || fail "$sig: writer never held the lock: $(cat out)"
+    kill -"$sig" "$p"; wait "$p"; rc=$?
+    [[ "$rc" == "$want" ]] || fail "$sig: exit $rc"
+    sleep 1.3     # a writer that died at once would leave its cp running, to land after the lock is gone
+    cmp -s before "$(notes_file)" || fail "$sig: written after the signal"
+    [[ ! -e "$SD/map/lock" && ! -e "$SD/map/notes.tmp" ]] || fail "$sig: lock or temp file left"
+  done
+}
+# a signal that lands on the very first command after the lock appears (before, the traps were not set yet)
+test_lock_signal_early() {
+  new_repo; put a.sh; noted a.sh kiwi; put b.sh 'b() { :; }'; cp "$(notes_file)" before
+  printf 'set -T\ntrap %s DEBUG\n' "'if [[ -e \"$SD/map/lock\" && ! -e \"$R/hit\" ]]; then : > \"$R/hit\"; kill -\$SIG \$\$; fi'" > bashenv
+  printf 'file: b.sh\nnote: plum\n' > in
+  local sig want rc
+  for sig in TERM:143 INT:130 HUP:129; do
+    want="${sig#*:}"; sig="${sig%:*}"; rm -f hit
+    SIG="$sig" BASH_ENV="$R/bashenv" env --default-signal="$sig" "$SH" map note usopp < in >out 2>&1; rc=$?
+    [[ -e hit ]] || fail "$sig: never sent: $(cat out)"
+    [[ "$rc" == "$want" ]] || fail "$sig: exit $rc $(cat out)"
+    cmp -s before "$(notes_file)" || fail "$sig: written after the signal"
+    [[ ! -e "$SD/map/lock" && ! -e "$SD/map/notes.tmp" ]] || fail "$sig: lock or temp file left"
+  done
 }
 
 test_note_batch() {
@@ -263,6 +303,7 @@ test_find_word() {
   m find 'zz_zz'; assert_rc 0; assert_has "nothing found"
   m find a; assert_rc 1; m find "$(printf 'q%.0s' $(seq 1 101))"; assert_rc 1; m find $'a\tb'; assert_rc 1
   m find; assert_rc 1; m find a b; assert_rc 1
+  git config color.ui always; git config color.grep always; m find widget; assert_has "s.py:2"
   git config submodule.recurse true; m find widget; assert_rc 0; assert_has "s.py:2"
   noted s.py 'uses C:\temp\new'; m find 'c:\TEMP\new'; assert_has 'note (current) s.py'
   put d.sh 'x.y() { :; }'; m find '.'; assert_rc 1; m find '.y'; assert_rc 0; assert_has "d.sh:1 x.y"
@@ -285,6 +326,7 @@ test_odd_names() {
   m "$evil"; assert_rc 1; assert_has "control"; m "$tab"; assert_rc 1
   m find odd_; assert_rc 0; assert_lacks forged; assert_lacks odd_evil; assert_lacks odd_tab
   note "$tab" x; assert_rc 1
+  note $'no\x1bsuch.sh' ""; assert_rc 1; assert_has "control"; [[ "$OUT" != *$'\x1b'* ]] || fail "raw escape printed"
   # a tab in a name would forge columns, in the names of find and in the index
   local col=$'x\t9\todd_col.sh'
   put "$col" 'odd_col() { :; }'; m find odd_; assert_lacks "x:9"
@@ -336,6 +378,28 @@ test_submodule() {
 test_out_of_git() {
   new_repo; put a.sh; git add -A; git commit -qm a; noted a.sh kiwi
   [[ -z "$(git status --porcelain)" ]] || fail "git sees: $(git status --porcelain)"
+}
+test_excluded_before_lock() {
+  new_repo; put a.sh; git add -A; git commit -qm a
+  # git status as seen by the first command after the lock appears
+  printf 'set -T\ntrap %s DEBUG\n' "'if [[ -e \"$SD/map/lock\" && ! -e \"$R.seen\" ]]; then git -C \"$R\" status --porcelain > \"$R.seen\"; fi'" > "$R.env"
+  export BASH_ENV="$R.env"; noted a.sh kiwi
+  [[ -f "$R.seen" && ! -s "$R.seen" ]] || fail "git sees the lock: $(cat "$R.seen")"
+}
+test_leftover_temp() {
+  new_repo; put a.sh; mkdir -p "$SD/map"; echo keep > victim; ln -s "$R/victim" "$SD/map/notes.tmp"
+  noted a.sh kiwi
+  [[ "$(cat victim)" == keep && -f "$(notes_file)" && ! -L "$(notes_file)" ]] || fail "written through a leftover link"
+}
+# start where there is no <main>/.git: stops as before, and makes no .git folder
+test_start_without_git_folder() {
+  new_repo; local lib x; lib="$(mktemp -d "$TMP/lib.XXXXXX")"; git init -q -b main "$lib"; git -C "$lib" commit -qm s --allow-empty
+  git -c protocol.file.allow=always submodule --quiet add "$lib" sub >/dev/null 2>&1 || fail "submodule add"
+  cd sub; run "$SH" start x; assert_rc 1
+  [[ ! -e "$R/.git/modules/.git" && ! -e "$R/.git/modules/.strawhats/SLUG" ]] || fail "start went on in a submodule"
+  x="$(mktemp -d "$TMP/sep.XXXXXX")"; git init -q -b main --separate-git-dir "$x/gd" "$x/wt"; cd "$x/wt"; git commit -qm s --allow-empty
+  run "$SH" start x; assert_rc 1
+  [[ ! -e "$x/.git" && ! -e "$x/.strawhats/SLUG" ]] || fail "a .git folder was made"
 }
 test_survives_start() {
   new_repo; put a.sh; git add -A; git commit -qm a; noted a.sh kiwi
