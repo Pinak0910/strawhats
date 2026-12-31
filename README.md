@@ -36,7 +36,7 @@ git clone <your-strawhats-repo-url> ~/strawhats
 strawhats doctor
 ```
 
-After pulling crew updates, re-run `install.sh`; otherwise the plugin cache (hooks, agents, skills) stays old. `strawhats doctor` compares only the hooks, so it can say ok while agents and skills are stale. After updating to 0.9.0, start a new session and confirm `~/.claude/plugins/installed_plugins.json` shows 0.9.0.
+After pulling crew updates, re-run `install.sh`; otherwise the plugin cache (hooks, agents, skills) stays old. `strawhats doctor` compares only the hooks, so it can say ok while agents and skills are stale. After updating to 0.10.0, start a new session and confirm `~/.claude/plugins/installed_plugins.json` shows 0.10.0.
 
 `install.sh` does four things:
 - records the clone as the crew home
@@ -58,6 +58,7 @@ It is safe to re-run.
 | Watch progress (no model tokens) | `strawhats board` (or `strawhats board --watch`) |
 | Ask the mentor about what was built | `/strawhats rayleigh <question>` |
 | See which tests a change needs | `strawhats affected` ([module map](#module-map-which-tests-are-due)) |
+| See what a file does without reading it all | `strawhats map <file>` ([code memory](#code-memory)) |
 
 In chat, `/strawhats board`, `/strawhats status`, `/strawhats doctor` and `/strawhats active` run that command and show its output, with no kickoff. Longer text is a kickoff. `board --watch` is for a terminal only.
 
@@ -221,6 +222,44 @@ To check only uncommitted work, pass `--base HEAD`.
 
 What it cannot see: changes to git-ignored files, edits hidden with `git update-index --assume-unchanged` or `--skip-worktree`, changes git is configured not to notice, and a forgotten `uses`. A missing or wrong `uses` skips a test with no sign, so review the map like code.
 
+## Code memory
+
+`strawhats map` lets a member learn what a file does without reading all of it. A script lists the functions (also ones assigned to a property, by dotted name such as `exports.run`) on each call, so the list is never stale; only crewmates' notes are stored. It uses Bash, git and standard text tools, and making the list costs no model tokens.
+
+| Command | What it prints |
+|---|---|
+| `strawhats map <file>` | Size, note, and functions with line numbers (Bash, Python, JavaScript/TypeScript, Go; other files: size and note only). For a file called `find` or `note`, write `./find` |
+| `strawhats map` | Index of notes: current, `OLD` and `gone` |
+| `strawhats map find <word>` | Matching function names and notes. The word is literal, 2-100 bytes, any case (ASCII letters only) |
+| `strawhats map note <member>` | Saves notes read from stdin |
+
+```bash
+strawhats map note franky <<'NOTES'
+file: bin/strawhats
+note: what it does, one thing to watch out for
+file: lib/map.sh
+replace: why the current note is wrong
+note: the corrected note
+NOTES
+```
+
+- A path is relative to the current folder, so run it in your worktree.
+- A note has at most 40 words and 400 bytes. One bad block and nothing is written; all problems are listed.
+- A file has one current note per version. A second one is refused unless the block has `replace:`, and the old row and the reason are kept. An `OLD` note needs no `replace:`.
+- A note belongs to the file's exact contents. `OLD` means the file changed since it was written. A file renamed and edited has no note.
+- `gone` means a noted file is not usable in this worktree: deleted, git-ignored, a symlink, a folder or unreadable. After a rename, the new name shows in `map` once git tracks it (`git mv` or `git add`).
+- Limits: the function list and the index stop at 6,000 bytes, `find` at 3,000 bytes of names and 3,000 of notes. A `cut:` line says what is left out.
+- Refused: git-ignored files, symlinks, folders, files outside the repository, and any use in a submodule or bare repository.
+
+Notes live in `.strawhats/map/notes` in the main checkout: shared by all worktrees, never committed, kept across runs. The first line is `strawhats-map 1`; an older strawhats refuses to write to a newer format. Delete `.strawhats/map/` to start over.
+
+One writer at a time: if you see `the map is locked; nothing was written` and no `strawhats map` is running, remove the lock with the `rm` command the message prints.
+
+The function list comes from simple patterns, so the code decides:
+
+- Missed: methods with a signature over several lines, functions as object values or class fields, non-ASCII names, names made at run time, functions wrapped in a call other than `React.memo`, `forwardRef` or `useCallback`, unnamed default exports, and other unusual layouts.
+- Wrongly listed: code inside heredocs, docstrings, block comments and template strings.
+
 ## Safety rails
 
 - Never commits to main, master or the base branch. Developers commit only on their own branch.
@@ -266,6 +305,7 @@ memory/           starter journals (public; new lessons stay on your machine)
 playbooks/        per-task-type adjustments
 hooks/            Stop guard, guard-git (protected-branch push guard)
 bin/strawhats     CLI used by the crew and by you
+lib/              `strawhats map`: the command and the function scanner
 strawhats.modules  module map read by `strawhats affected`
 install.sh        one-command setup
 ```

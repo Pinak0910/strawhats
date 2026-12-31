@@ -57,3 +57,14 @@ tests: bash tests/cli.sh
 paths: tests/docs.sh
 paths: tests/lib.sh
 tests: bash tests/docs.sh
+
+[map]
+paths: lib/
+tests: bash tests/map.sh
+uses: cli suite-map
+
+[suite-map]
+paths: tests/map.sh
+paths: tests/map/
+paths: tests/lib.sh
+tests: bash tests/map.sh
