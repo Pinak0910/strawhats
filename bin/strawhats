@@ -30,6 +30,7 @@
 #   strawhats map                       code memory: the index of notes (shared by all worktrees; OLD = the file changed)
 #   strawhats map <file>                its functions with line numbers, and a crewmate's note
 #   strawhats map find <word>           search function names and notes
+#   strawhats map calls <function>      who calls a function and what it calls, each link sure or maybe (Bash, Python, JS/TS)
 #   strawhats map note <member>         store notes read from stdin: file: / note: (at most 40 words) / replace: <why>
 #   strawhats active                     exit 0 if a run is active here (running/waiting, STATUS.md fresher than STRAWHATS_STALE_HOURS), 1 if not
 #   strawhats status | path | doctor
