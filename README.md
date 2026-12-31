@@ -257,7 +257,7 @@ One writer at a time: if you see `the map is locked; nothing was written` and no
 The function list comes from simple patterns, so the code decides:
 
 - Missed: methods with a signature over several lines, functions as object values or class fields, non-ASCII names, names made at run time, and lines over 1,000 bytes.
-- Wrongly listed: code inside heredocs, docstrings, block comments and template strings.
+- Wrongly listed: code inside heredocs, docstrings, block comments, template strings and quoted scripts (awk inside a shell file).
 
 ## Safety rails
 
