@@ -29,13 +29,13 @@ shows() {
 test_file_answer() {
   new_repo; put lib/a.sh 'one() { :; }' '' 'two() {' '  :' '}'
   m lib/a.sh; assert_rc 0
-  assert_has "file: lib/a.sh (28 bytes, 5 lines)"; assert_has "note: none"
+  assert_has "file: $R/lib/a.sh (28 bytes, 5 lines)"; assert_has "note: none"
   assert_has "functions (sh, 2):"$'\n'"1 one"$'\n'"3 two"
   printf 'no newline' > data.txt; m data.txt; assert_rc 0
-  assert_has "file: data.txt (10 bytes, 1 lines)"; assert_has "functions: not listed for this file type"
-  noted lib/a.sh "alpha helpers"; assert_has "noted: lib/a.sh"
+  assert_has "file: $R/data.txt (10 bytes, 1 lines)"; assert_has "functions: not listed for this file type"
+  noted lib/a.sh "alpha helpers"; assert_has "noted: $R/lib/a.sh"
   m lib/a.sh; assert_has "note (current, usopp $(date +%F)): alpha helpers"
-  cd lib; m a.sh; assert_rc 0; assert_has "file: lib/a.sh"; m "$R/lib/a.sh"; assert_has "file: lib/a.sh"
+  cd lib; m a.sh; assert_rc 0; assert_has "file: $R/lib/a.sh ("; m "$R/lib/a.sh"; assert_has "file: $R/lib/a.sh ("
   [[ ! -e "$R/.strawhats/map/lock" ]] || fail "lock left"
 }
 
@@ -97,6 +97,40 @@ test_worktrees() {
   noted a.sh "kiwi"; cd "$R.wt"; echo '# side' >> a.sh; noted a.sh "plum"
   shows current a.sh plum; cd "$R"; shows current a.sh kiwi
   [[ ! -e "$R.wt/.strawhats" ]] || fail "a second map in the worktree"
+  # a relative path means the checkout the shell is in: both answers say which one that was
+  m a.sh; assert_has "file: $R/a.sh ("; cd "$R.wt"; m a.sh; assert_has "file: $R.wt/a.sh ("
+  echo '# more' >> a.sh; note a.sh fig; assert_rc 0; assert_has "noted: $R.wt/a.sh"
+}
+
+# refused <reason>: no note is shown or written, and the functions are still listed
+refused() {
+  m a.sh; assert_rc 0; assert_has "note: not readable ("; assert_has "$1"; assert_has "1 f_one"; assert_lacks planted
+  m; assert_rc 0; assert_has "note: not readable ("; assert_lacks planted
+  m find f_one; assert_rc 0; assert_has "a.sh:1 f_one"; assert_lacks planted
+  note a.sh kiwi; assert_rc 1; assert_has "nothing was written"; assert_has "$1"
+}
+# plant <folder>: a notes file holding a note for ./a.sh
+plant() {
+  mkdir -p "$1"
+  printf 'strawhats-map 1\n1\t%s\trobin\ta.sh\tplanted\t-\n' "$(git hash-object --no-filters a.sh)" > "$1/notes"
+}
+test_refused_tracked_map() {
+  new_repo; put a.sh; plant .strawhats/map; git add -f .strawhats/map/notes; git commit -qm shipped; cp "$(notes_file)" before
+  refused "git tracks"; cmp -s before "$(notes_file)" || fail "a shipped map was written to"
+}
+test_refused_linked_map() {
+  local what other
+  for what in .strawhats .strawhats/map .strawhats/map/notes; do
+    new_repo; put a.sh; other="$(mktemp -d "$TMP/other.XXXXXX")"
+    case "$what" in
+      .strawhats) plant "$other/map"; ln -s "$other" .strawhats;;
+      .strawhats/map) plant "$other"; mkdir .strawhats; ln -s "$other" .strawhats/map;;
+      *) plant "$other"; mkdir -p .strawhats/map; ln -s "$other/notes" .strawhats/map/notes;;
+    esac
+    cp -R "$other" "$other.before"
+    refused "is a symlink"
+    diff -r "$other" "$other.before" >/dev/null || fail "$what: wrote through the link: $(ls -R "$other")"
+  done
 }
 
 test_parallel_many() {
@@ -174,11 +208,11 @@ test_lock_signal_early() {
 test_note_batch() {
   new_repo; put a.sh; put b.sh 'b() { :; }'
   feed $'file: a.sh\nnote: kiwi\n\nfile: b.sh\nnote:  two \t spaced   words \r'
-  assert_rc 0; assert_has "noted: a.sh"; assert_has "noted: b.sh"; file_has "$(notes_file)" $'\ttwo spaced words\t-'
+  assert_rc 0; assert_has "noted: $R/a.sh"; assert_has "noted: $R/b.sh"; file_has "$(notes_file)" $'\ttwo spaced words\t-'
   cp "$(notes_file)" before; put c.sh 'c() { :; }'
   feed $'stray\nfile: c.sh\nnote: fine\nfile: missing.sh\nnote: x\nfile: a.sh\nnote: again\nfile: b.sh\nfile: c.sh\nnote: one\nnote: two\n'
   assert_rc 1; assert_has "nothing was written"
-  assert_has "line 1:"; assert_has "missing.sh"; assert_has "already noted by usopp: kiwi"; assert_has "b.sh: no note:"; assert_has "line 11:"; assert_has "twice"
+  assert_has "line 1:"; assert_has "missing.sh"; assert_has "already noted by usopp: kiwi (drop this block, or to correct it add a line: replace: <why>)"; assert_has "b.sh: no note:"; assert_has "line 11:"; assert_has "twice"
   cmp -s before "$(notes_file)" || fail "a bad block still wrote"
   feed ""; assert_rc 1; assert_has "no notes"
   run "$SH" map note sanji </dev/null; assert_rc 1; assert_has "unknown member"
@@ -188,7 +222,10 @@ test_replace() {
   note a.sh plum; assert_rc 1; assert_has "kiwi"; assert_has "replace:"
   noted a.sh plum "it was wrong"; shows current a.sh plum
   file_has "$(notes_file)" $'\tkiwi\t-'; file_has "$(notes_file)" $'\tplum\tit was wrong'
-  put b.sh 'b() { :; }'; note b.sh fig "why"; assert_rc 1; assert_has "no current note"
+  put b.sh 'b() { :; }'; note b.sh fig "why"; assert_rc 1; assert_has "no current note (drop the replace: line)"
+  local bad; for bad in '  file: b.sh' 'file:b.sh'; do
+    feed "$bad"$'\n'; assert_rc 1; assert_has "line 1: must start in column 1 with 'file: ', 'note: ' or 'replace: '"
+  done
   feed $'file: b.sh\nnote: fig\nfile: b.sh\nreplace: r\nnote: date\n'; assert_rc 1; assert_has "twice"
 }
 test_note_literal() {
@@ -249,6 +286,22 @@ test_newer_format() {
     [[ ! -e "$SD/map/lock" ]] || fail "lock left"
   done
   printf 'strawhats-map 2\n' > "$(notes_file)"; m a.sh; assert_has "map format 2 is newer than this strawhats: update it"
+}
+
+test_index_order() {
+  new_repo; put a.sh 'a() { :; }'; put b.sh 'b() { :; }'; put z.sh 'z() { :; }'
+  noted a.sh kiwi; noted b.sh plum; noted z.sh fig; echo '# x' >> z.sh; rm b.sh
+  m; assert_rc 0
+  [[ "$OUT" == *$'\nOLD z.sh: fig\ncurrent a.sh: kiwi\ngone b.sh: plum' ]] || fail "order: $OUT"
+}
+# a note written while `map` runs must not turn an existing file into a gone one
+test_index_one_read() {
+  new_repo; put a.sh; put b.sh 'b() { :; }'; noted a.sh kiwi; mkdir shim
+  # git stand-in: another writer's row for b.sh lands while the files are being hashed
+  printf '#!/bin/sh\ncase " $* " in *" --stdin-paths "*) printf "1\\t%%s\\tfranky\\tb.sh\\tplum\\t-\\n" "$(%s hash-object b.sh)" >> "%s";; esac\nexec %s "$@"\n' \
+    "$(command -v git)" "$(notes_file)" "$(command -v git)" > shim/git
+  chmod +x shim/git; PATH="$R/shim:$PATH" m; assert_rc 0; assert_has "current a.sh: kiwi"; assert_lacks "gone b.sh"
+  grep -q plum "$(notes_file)" || fail "the stand-in did not write"
 }
 
 # count <regex>: lines of OUT that match
@@ -315,10 +368,10 @@ test_odd_names() {
   git add -A; git commit -qm odd
   for n in "${names[@]}"; do i=$((i + 1)); noted "$n" "kiwi $i"; done
   for n in "${names[@]}"; do
-    m "./$n"; assert_rc 0; assert_has "file: $n ("; assert_has "note (current"
+    m "./$n"; assert_rc 0; assert_has "file: $R/$n ("; assert_has "note (current"
     m; assert_has "current $n: kiwi"
   done
-  m -x.sh; assert_rc 0; assert_has "file: -x.sh"
+  m -x.sh; assert_rc 0; assert_has "file: $R/-x.sh ("
   m find odd_; assert_rc 0; for n in "${names[@]}"; do assert_has "$n:2 odd_"; done
   # a newline or tab in a name is refused and forges nothing
   local evil=$'e\nforged.sh:1 odd_forged' tab=$'t\tb.sh'
@@ -352,7 +405,7 @@ test_refused_files() {
   [[ ! -s "$(notes_file)" ]] || fail "wrote a refused file"
   m find needle_; assert_rc 0; assert_has "real.sh:1"; assert_lacks secret; assert_lacks link.sh
   # a symlinked folder is resolved first
-  ln -s out in; m in/o.sh; assert_rc 0; assert_has "file: out/o.sh"
+  ln -s out in; m in/o.sh; assert_rc 0; assert_has "file: $R/out/o.sh ("
   # a tracked folder that became a symlink to outside is not scanned
   mkdir t; put t/x.sh 'needle_in() { :; }'; git add -A; git commit -qm t; noted t/x.sh kiwi
   rm -r t; mkdir "$TMP/away.$$"; echo 'needle_away() { :; }' > "$TMP/away.$$/x.sh"; ln -s "$TMP/away.$$" t
