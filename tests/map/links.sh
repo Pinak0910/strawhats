@@ -643,3 +643,26 @@ caller^maybe^./e.py^2^(top level)^inner()' ./d.py ./e.py
 caller^maybe^./h.ts^3^(top level)^put(a): void
 caller^maybe^./h.ts^5^(top level)^put()' ./h.ts
 }
+
+# on a line over 1,000 bytes a variable or comment use standing first does not hide a later call
+test_links_long_line_skip_first() {
+  links_dir
+  local pad got f; pad="$(printf '%01100d' 0)"
+  printf 'z() { :; }\n' > z.sh
+  printf 'echo "$z" %s; z\n' "$pad" > var.sh
+  printf 'z=1; : %s; z\n' "$pad" > set.sh
+  printf 'cat <<E\n# z %s $(z)\nE\n' "$pad" > com.sh
+  for f in var.sh:1 set.sh:1 com.sh:2; do
+    got="$(links_out awk z ./z.sh "./${f%:*}")" || fail "$(cat "$TMP/links.err")"
+    [[ "$got" == $'caller\tmaybe\t./'"${f%:*}"$'\t'"${f#*:}"$'\t'* ]] || fail "$f: ${got:0:200}"
+  done
+}
+
+# code after a quoted program is not said to be in a function of that program
+test_links_quoted_program_ends() {
+  links_dir
+  printf "say() { :; }\nawk '\nfunction f() {\n say\n}\n' x\nsay\n" > a.sh
+  links say '
+caller^maybe^./a.sh^4^f^say
+caller^sure^./a.sh^7^(top level)^say' ./a.sh
+}

@@ -249,6 +249,8 @@ function spans(   d, e, i, k, s, t, ind, a, b, first, last, limit, x, nopen, sta
   if (lang == "sh") {
     for (d = 1; d <= nd_[path]; d++) {
       i = FROM[d]; s = L[i]
+      # a definition inside a quoted program or a heredoc ends no later than the string does
+      if (ms[i]) { for (k = i; k < n && ms[k + 1]; k++); TO[d] = ENC[d] = k; SURETO[d] = i; continue }
       t = s; sub(/[ \t]#.*$/, "", t); t = rtrim(t); x = t; a = gsub(/\{/, "", x); b = gsub(/\}/, "", x)
       if (a == b && (t ~ /\)[ \t]*\{.*\}[ \t;]*$/ || t ~ /^[ \t]*function[ \t].*\{.*\}$/)) { TO[d] = SURETO[d] = ENC[d] = i; continue }
       limit = n + 1
@@ -596,7 +598,7 @@ function links_file(   i, d, k, s, p, key, name, m, at, best, c, use, text, insi
       for (k = 1; k <= m; k++) {
         if (index(SKIPAT[i], " " W "@" at[k] " ")) continue
         best = better(best, classify(i, at[k], W))
-        if (length(s) > 1000) break
+        if (length(s) > 1000 && best == "M") break    # a skip first must not hide a later call
       }
     }
     for (y in AL) if (index(AL[y], " " W " ") && !com[i] && index(s, y)) {
