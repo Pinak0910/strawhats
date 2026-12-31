@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.0
+- Added: `strawhats brief <member> [--full]` prints the charter rules, plan, messages, decisions and newest lessons a member needs in one read, instead of five files. Re-run `install.sh` after updating, or the old agents and skills stay cached.
+- Added: Rayleigh, the mentor. He questions an idea in the `/strawhats` chat, writes `LEARN.md` after a voyage and answers `/strawhats rayleigh <question>`.
+- Changed: crew messages follow a short talk format (`CREW.md`).
+
 ## 0.8.0
 - Added: `strawhats affected [--base B]` reads a project's `strawhats.modules` map and lists the modules a change reaches and the tests that are due. Re-run `install.sh` after updating, or the old agents and skills stay cached.
 - Added: a module map for StrawHats itself, checked by `tests/docs.sh`.

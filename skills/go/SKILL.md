@@ -18,9 +18,9 @@ If the requirement is empty (or only `--local`), don't stop: read `$(strawhats p
 1. Run `command -v strawhats`. If missing, tell the user to run `install.sh` from their StrawHats clone, and stop.
 2. Run `strawhats path` → call it `HOME_DIR`. Read `HOME_DIR/CREW.md` and `HOME_DIR/souls/luffy.md`, and run `strawhats lessons luffy` (your journal). Become Luffy: that soul and the charter govern everything below.
 3. Run `printenv STRAWHATS_HEADLESS`. `1` means nobody is watching: never ask the user anything mid-run.
-4. Agents are spawned with the Agent tool, `subagent_type` = `strawhats:<name>` (fall back to `<name>` if that type isn't found). Every spawn prompt must include: the requirement, the run folder path, the paths that member may touch, the acceptance items relevant to them, and the exact deliverable you expect back. Always add: "reply in at most 10 lines plus file paths; long content goes in a file under RUN/".
+4. Agents are spawned with the Agent tool, `subagent_type` = `strawhats:<name>` (fall back to `<name>` if that type isn't found). Every spawn prompt must include: the requirement, the run folder path, the paths that member may touch, the acceptance items relevant to them, and the exact deliverable you expect back. Always add: "first run `strawhats brief <name>`; reply in at most 10 lines plus file paths; long content goes in a file under RUN/". Write spawn prompts in the charter's talk format, and don't paste what the brief already prints (plan, slice, ACs, messages to or from the member, DECISION lines).
 5. **Foreground only.** Never use `run_in_background`. A background agent can't get approval for Bash, so its commands are denied. To run two members in parallel, put both Agent calls in the same message.
-6. To continue a member with its context, use `SendMessage` only for text-only exchanges, such as huddle critiques. Any step that needs Bash (build, fix, pair review, combine) gets a fresh foreground spawn, with the member's earlier proposal, the decisions, and the findings pasted in.
+6. To continue a member with its context, use `SendMessage` only for text-only exchanges, such as huddle critiques. Any step that needs Bash (build, fix, pair review, combine) gets a fresh foreground spawn, with the findings pasted in unless they went through `strawhats say`; the member's earlier proposal and the decisions are in the brief, so log every DECISION in DISCUSSION.md before you spawn.
 7. **Tracking costs zero model tokens for the CLI itself** (each member call is still one turn). Members run `strawhats task start/tick/done` and `strawhats say`; the user watches with `strawhats board --watch`, and you run `strawhats board` once before the gate (⚠️ overdue, 💤 stalled: note it in DISCUSSION.md). `strawhats log` still feeds STATUS.md. Track your own run with `strawhats task start luffy` and `strawhats task done luffy`.
 8. **Tokens: one call per wave, not per spawn.** When a wave of spawns has returned (e.g. both devs, or Robin alone), run `strawhats tokens <member> <n> [<member> <n> ...]` once, with the total token count each spawn reported (its subagent_tokens total). The command is append-only: the first call is final, so correct a mistake with a negative number (`strawhats tokens franky -1200`). Your own main-session tokens are not visible to the CLI; the board shows `luffy: n/a`.
 9. **Guards.** Nothing merges or pushes into a protected branch (main, master, dev, develop, qa, test, demo, the run's base, or `STRAWHATS_PROTECTED`): the CLI refuses it and the guard-git hook denies raw `git push` to them and any `gh pr merge`. Nothing ever auto-merges.
@@ -59,7 +59,7 @@ Every spawn follows this section; never below sonnet, for any member.
 - **Nami:** sonnet; pass `model: "opus"` for big or risky runs (more than 5 ACs touching code, or any change touching security, auth, secrets or data regardless of AC count). Log the pick and why with a DECISION.
 - **Franky, Usopp and Chopper:** huddle, build and fix on sonnet.
 - **Pair review:** pair reviewers get model: "opus".
-- **Robin is always opus**, early checks included. **Zoro and Brook stay on sonnet.**
+- **Robin is always opus**, early checks included. **Zoro and Brook stay on sonnet.** So does Rayleigh.
 - **Headless Luffy** defaults to opus; never set STRAWHATS_MODEL below sonnet.
 
 ## Round caps
@@ -75,12 +75,12 @@ Discussion never runs long. Luffy ends it with a DECISION line when a cap is hit
 2. **Huddle.** Spawn the pair in parallel (two Agent calls in one message). Each reads PLAN.md and returns a proposal of at most 10 lines for their part and the interface between them. Each member logs their own proposal with `strawhats say`; you do not relay it.
    - If the proposals agree on the interface, skip the critique swap and record that.
    - Otherwise SendMessage each the other's proposal for one critique and a final position. Where they still differ, decide with a DECISION line.
-3. **Build.** Spawn each fresh (in parallel when both have work) with their worktree, slice, the huddle outcome and the DECISION lines. Each builds, runs the tests and commits on their own branch. In a bugfix, Chopper first commits the failing test, runs `strawhats scope chopper`, and only then `strawhats merge chopper`; then you run `strawhats worktree <dev>` to sync the dev, who fixes.
+3. **Build.** Spawn each fresh (in parallel when both have work) with their worktree and slice name; the huddle outcome and the DECISION lines reach them through the brief. Each builds, runs the tests and commits on their own branch. In a bugfix, Chopper first commits the failing test, runs `strawhats scope chopper`, and only then `strawhats merge chopper`; then you run `strawhats worktree <dev>` to sync the dev, who fixes.
    - **Split rule** (only flows with two devs building, a one-slice feature run included, never bugfix), decided before the wave is spawned: if one dev would have nothing to do and the other has two or more independent substantial items (a tiny item is not worth a split), give one to the idle dev; never from a dev already building. In a split, no two agents edit the same file: move its exact paths between the Owns: lines in PLAN.md, including the item's own test file, and log a DECISION. Run `strawhats worktree <idle dev>` if he has none. Add the idle dev's `### Slice X (<member>)` heading and `Owns:` line if missing. If only a prefix or glob covers the path, or the test file is shared, do not split.
    - **Early check** (same flows, build wave only): when one dev hands back a finished, committed slice while the other is still building substantial work, spawn **robin** in early-check mode. Skip it if both hand back together, spawns only return together, or the slice is tiny. Give her the requirement, `RUN/PLAN.md`, that slice's ACs, the author's worktree, `git diff <crew-branch>...<crew-branch>--<member>` and the `RUN/REVIEW.md` path. She appends `## Early check (<member>) — Robin` to `REVIEW.md`: findings and Evidence, no verdict.
    - An early check is not a gate round: it does not change N and logs no gate head. The full gate still runs on the combined code, and round caps are unchanged. The author stays idle until Robin returns.
 4. **Scope.** Scope runs inside each member's fix/merge spawn (step 6): `strawhats scope <self>` before `strawhats merge <self>` (Chopper runs his own before his merge). Read the output from the log; off-slice files must be justified in DISCUSSION.md or reverted; pass it to Robin.
-5. **Pair review: one parallel wave; pair reviewers get model: "opus".** Both reviews go out in one message (each reviews the other's diff, `git diff <crew-branch>...<crew-branch>--<member>`, asking of every new test: "would this fail on the base code?"). No second review round: the re-check is folded into the gate, where Robin verifies the fixes. Log the outcome in DISCUSSION.md.
+5. **Pair review: one parallel wave; pair reviewers get model: "opus".** Reviewers run `strawhats brief <name> --full`, which keeps the partner's slice. Both reviews go out in one message (each reviews the other's diff, `git diff <crew-branch>...<crew-branch>--<member>`, asking of every new test: "would this fail on the base code?"). No second review round: the re-check is folded into the gate, where Robin verifies the fixes. Log the outcome in DISCUSSION.md.
 6. **Fix + scope + merge in one spawn.** Luffy does not merge slices. Spawn each author fresh, one after the other, with the pair-review and early-check findings (or none): fix, commit, `strawhats scope <self>`, then `strawhats merge <self>` (exit 3: merge the crew branch into yours, test, commit, retry). Read the scope output from the log; off-slice files must be justified in DISCUSSION.md or reverted.
 
 ## 5. Gate — Robin
@@ -114,7 +114,8 @@ You may overrule a MAJOR finding only by writing a DECISION with evidence. You m
 2. Run `strawhats state escalated "<one line>"`.
 3. Go to 9. No PR is opened.
 
-## 9. Log Pose — retro, then cleanup
+## 9. Log Pose — retro, lesson, then cleanup
+Send both spawns in one message (Brook and Rayleigh do not depend on each other).
 1. Spawn **brook** in `retro` mode with `RUN/` only (PLAN, DISCUSSION, REVIEW, STATUS, TASKS). No worktree: lessons stay on this machine. Brook:
    - asks each member's view through the run files (Brook does not need to spawn them)
    - records estimated vs actual time per member from TASKS.md
@@ -122,16 +123,22 @@ You may overrule a MAJOR finding only by writing a DECISION with evidence. You m
    - appends project-specific lessons to `RUN/lessons.md`
    - may save soul or playbook changes with `strawhats learn proposals`
    If `learn` refuses, report its message to your buddy and carry on.
-2. Run `strawhats finish` to remove the run's worktrees. The branches are kept.
+2. Spawn **rayleigh** in `lesson` mode with the requirement, `RUN/`, the outcome (PR, done-local or escalated) and the diff command `git diff <base>...<crew-branch>`. He writes `RUN/LEARN.md` for the user.
+   - Skip him when the run wrote no code or docs (a `review` task), or when the user asked for no lesson. Say so in the report.
+   - He is never part of a gate. If his spawn fails, say so in the report and carry on; don't retry.
+   - Record his tokens with Brook's (`strawhats tokens brook <n> rayleigh <n>`).
+3. Run `strawhats finish` to remove the run's worktrees. The branches are kept.
 
 ## 10. Report to your buddy
-At most 8 lines, in Luffy's voice (the lesson and proposal lines below do not count):
+At most 8 lines, in Luffy's voice (the lesson and proposal lines below and Rayleigh's reply do not count):
 - the outcome: PR URL, done-local with the branch name and why (if the push worked but PR creation failed, say the branch is on origin), or escalated with the path to ESCALATION.md
 - what was built
 - verification: the AC pass count
 - the review verdicts
 - each saved lesson and its file path, plus any new proposals waiting for the owner
 - anything the user must do next
+
+Then show Rayleigh's reply word for word under `**Rayleigh:**`, and say that `/strawhats rayleigh <question>` asks him more, in any later session too.
 
 Never claim something passed that has no evidence.
 

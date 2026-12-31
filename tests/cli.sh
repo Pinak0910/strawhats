@@ -13,7 +13,8 @@ export GIT_CONFIG_GLOBAL="$TMP/gitconfig" GIT_CONFIG_NOSYSTEM=1
 git config --global user.name "Test"; git config --global user.email "t@example.com"
 git config --global init.defaultBranch main; git config --global commit.gpgsign false
 unset STRAWHATS_PROTECTED STRAWHATS_AUTO_MERGE STRAWHATS_EFFORT STRAWHATS_MODEL STRAWHATS_HEADLESS \
-      STRAWHATS_STALL_MIN STRAWHATS_TASK_TTL_MIN STRAWHATS_BOARD_INTERVAL STRAWHATS_EXTRA_TOOLS STRAWHATS_LESSONS_DIR
+      STRAWHATS_STALL_MIN STRAWHATS_TASK_TTL_MIN STRAWHATS_BOARD_INTERVAL STRAWHATS_EXTRA_TOOLS STRAWHATS_LESSONS_DIR \
+      STRAWHATS_BRIEF_LESSONS
 export STRAWHATS_HOME="$REPO"
 
 # stubs: claude and gh only record their arguments
@@ -377,6 +378,102 @@ test_ac5_say_validates_members_and_message() {
   [[ "$(cksum < "$SD/DISCUSSION.md")" == "$before" ]] || fail "DISCUSSION.md changed on a refused message"
 }
 
+# ---------- brief ----------
+brief_repo() {
+  new_repo
+  cat > "$SD/PLAN.md" <<'EOF'
+# PLAN
+## Approach
+shared-approach
+## Slices
+### Slice F (Franky): build
+Owns: `bin/`
+franky-work
+```
+# comment in a fence
+### Slice U (Usopp) quoted in a fence
+franky-fence
+```
+### Slice U (Usopp)
+Owns: `README.md`
+usopp-work
+```
+## fenced heading
+usopp-fence
+```
+### Contracts
+shared-contract
+## Acceptance checklist
+- AC-1: shared-ac
+EOF
+}
+test_brief_cuts_only_the_other_slice() {
+  brief_repo
+  run "$SH" brief franky; assert_rc 0
+  local w; for w in shared-approach franky-work franky-fence shared-contract shared-ac 'Owns: `README.md`' "not your slice: cut"; do assert_has "$w"; done
+  assert_lacks usopp-work; assert_lacks usopp-fence
+  run "$SH" brief usopp; assert_has usopp-work; assert_has usopp-fence; assert_has shared-contract; assert_lacks franky-work; assert_lacks franky-fence
+  run "$SH" brief franky --full; assert_has usopp-work; assert_has franky-work
+  local m; for m in zoro robin chopper; do run "$SH" brief "$m"; assert_has usopp-work; assert_has franky-work; done   # no slice of their own: all of it
+}
+test_brief_talk_reaches_the_right_members() {
+  brief_repo
+  "$SH" say zoro franky "to-franky"; "$SH" say franky usopp "from-franky"; "$SH" say luffy all "to-all"
+  "$SH" say zoro usopp "to-usopp"; "$SH" say luffy usopp $'DECISION (Luffy): said-decision\nsecond-line'
+  printf '\nDECISION (Luffy): hand-decision\n(a) hand-detail\n— Luffy\n' >> "$SD/DISCUSSION.md"
+  "$SH" say usopp zoro "last-other"
+  run "$SH" brief franky; assert_rc 0
+  local w; for w in to-franky from-franky to-all said-decision second-line hand-decision hand-detail "(2 entries between others not shown)"; do assert_has "$w"; done
+  assert_lacks to-usopp; assert_lacks last-other
+  run "$SH" brief robin; assert_lacks from-franky; assert_lacks said-decision; assert_lacks to-all; assert_has "judge the code"
+}
+test_brief_keeps_every_charter_rule() {
+  brief_repo; run "$SH" brief nami; assert_rc 0
+  local h line; for h in "## Talk format" "## Decision rules" "## Non-negotiables" "## Memory and evolution"; do
+    while IFS= read -r line; do [[ -z "$line" ]] || assert_has "$line"; done < <(awk -v h="$h" '/^## / { on = (index($0, h) == 1) } on' "$REPO/CREW.md")
+  done
+  assert_lacks "## Rituals"; assert_lacks shared-approach
+  # a renamed heading gives the whole charter, never fewer rules
+  mkdir "$TMP/home2"; sed 's/^## Non-negotiables/## Hard rules/' "$REPO/CREW.md" > "$TMP/home2/CREW.md"
+  STRAWHATS_HOME="$TMP/home2" run "$SH" brief nami; assert_rc 0; assert_has "## Hard rules"; assert_has "## Rituals"
+}
+test_brief_lessons_are_newest_and_counted() {
+  brief_repo; export STRAWHATS_LESSONS_DIR="$TMP/brief-lessons"
+  local i; for i in 1 2 3 4 5 6 7; do echo "les-$i" | "$SH" learn franky >/dev/null; done
+  { echo "- est/actual: eta-line"; for i in 1 2 3 4 5 6; do echo "- proj-$i"; done; } > "$SD/lessons.md"
+  run "$SH" brief franky; assert_has les-3; assert_has les-7; assert_lacks les-2; assert_has "older not shown: strawhats lessons franky"
+  assert_has eta-line; assert_has proj-2; assert_lacks proj-1; assert_has "(1 older not shown: "
+  STRAWHATS_BRIEF_LESSONS=1 run "$SH" brief franky; assert_has les-7; assert_lacks les-6
+}
+test_brief_without_active_run_shows_no_old_plan() {
+  brief_repo; "$SH" state done-local
+  run "$SH" brief franky; assert_rc 0; assert_has "no active run here"; assert_has "## Non-negotiables"; assert_lacks shared-approach
+  mkdir "$TMP/nogit"; cd "$TMP/nogit"; run "$SH" brief franky; assert_rc 0; assert_has "no active run here"
+}
+test_brief_is_read_only_and_checks_arguments() {
+  brief_repo; cd "$CREW"
+  local before; before="$(cat "$SD"/*.md "$SD/STATE" | cksum)"
+  run "$SH" brief franky; assert_rc 0; assert_has franky-work
+  [[ "$(cat "$SD"/*.md "$SD/STATE" | cksum)" == "$before" ]] || fail "brief changed a run file"
+  run "$SH" brief; assert_rc_ne 0; run "$SH" brief nobody; assert_rc_ne 0; assert_has "unknown member"
+  run "$SH" brief franky --all; assert_rc_ne 0; assert_has "usage"; run "$SH" brief luffy; assert_rc_ne 0; assert_has "in full"
+  rm "$SD/PLAN.md"; run "$SH" brief zoro; assert_rc 0; assert_has "not written yet"
+}
+
+# ---------- rayleigh ----------
+test_rayleigh_is_a_member_with_a_short_brief() {
+  brief_repo
+  run "$SH" tokens rayleigh 1200; assert_rc 0; run "$SH" board; assert_has rayleigh
+  run "$SH" lessons rayleigh; assert_rc 0; assert_has "Rayleigh's journal"
+  run "$SH" brief rayleigh; assert_rc 0; assert_has "## Non-negotiables"; assert_lacks shared-approach
+}
+test_rayleigh_lesson_is_archived_by_the_next_run() {
+  new_repo first; echo "my lesson" > "$SD/LEARN.md"; "$SH" state done-local
+  "$SH" start second >/dev/null || fail "second start failed"
+  [[ ! -f "$SD/LEARN.md" ]] || fail "LEARN.md left in the live run folder"
+  file_has "$(echo "$SD"/runs/*-first)/LEARN.md" "my lesson"
+}
+
 # ---------- AC-6: board ----------
 test_ac6_board_bars_overdue_and_stalled() {
   new_repo
@@ -485,7 +582,7 @@ test_ac8_new_start_archives_tasks() {
 # ---------- AC-9: help ----------
 test_ac9_help_lists_new_commands() {
   run "$SH" --help; assert_rc 0
-  local c; for c in "task start" "task tick" "task done" "say" "board" "scope" "is-protected" "can-push"; do
+  local c; for c in "task start" "task tick" "task done" "say" "brief" "board" "scope" "is-protected" "can-push"; do
     printf '%s\n' "$OUT" | grep -qE "^ *strawhats $c" || fail "--help does not list 'strawhats $c'"
   done
   assert_lacks "set -euo pipefail"
@@ -984,7 +1081,7 @@ test_les_proposals_only_stored() {
   assert_has "# Local lessons (unreviewed): $L/PROPOSALS.md"
   grep -qx 'target: souls/zoro.md' "$L/PROPOSALS.md" || fail "text not stored as given"
   grep -qx -- '- Status: proposed' "$L/PROPOSALS.md" || fail "no status line"
-  local m; for m in luffy nami zoro franky usopp robin brook chopper; do
+  local m; for m in luffy nami zoro franky usopp robin brook chopper rayleigh; do
     run "$SH" lessons "$m"; assert_rc 0; assert_lacks "PROPOSAL-MARKER"
   done
   [[ "$(tree_sum "$CLONE/souls"; tree_sum "$CLONE/playbooks")" == "$before" ]] || fail "souls/playbooks changed"
