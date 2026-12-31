@@ -2,12 +2,14 @@
 # The stub tests run a copy of the CLI whose lib/links.awk is a stub; the *_e2e_* tests run the real one.
 
 # stub_cli: sets STUB to such a copy. Its links.awk prints the rows of $STUB_ROWS, or, when that is unset,
-# one maybe caller for every line of a file it was given that holds the name
+# one maybe caller for every line of a file it was given that holds the name. With DYN set (the second run) it
+# prints the rows of $STUB_DYN, or nothing
 stub_cli() {
   STUB="$(mktemp -d "$TMP/stub.XXXXXX")"; mkdir -p "$STUB/bin" "$STUB/lib"
   cp "$REPO/bin/strawhats" "$STUB/bin/"; cp "$REPO/lib/map.sh" "$REPO/lib/scan.awk" "$STUB/lib/"
   cat > "$STUB/lib/links.awk" <<'AWK'
-BEGIN { OFS = "\t"; f = ENVIRON["STUB_ROWS"]; if (f != "") { while ((getline l < f) > 0) print l; exit } }
+BEGIN { OFS = "\t"; if (ENVIRON["DYN"] != "") { f = ENVIRON["STUB_DYN"]; if (f != "") while ((getline l < f) > 0) print l; exit } }
+BEGIN { f = ENVIRON["STUB_ROWS"]; if (f != "") { while ((getline l < f) > 0) print l; exit } }
 FILENAME == ARGV[1] { next }
 index($0, ENVIRON["W"]) { print "caller", "maybe", FILENAME, FNR, "(top level)", $0 }
 AWK
@@ -17,9 +19,11 @@ calls() { run "$STUB/bin/strawhats" map calls "$@"; }
 calls_repo() { new_repo; stub_cli; printf 'greet() {\n  :\n}\n' > a.sh; }
 # stub_rows <row...>: rows the stub prints; in each, "|" stands for TAB
 stub_rows() { export STUB_ROWS="$TMP/stub.rows.$BASHPID"; printf '%s\n' "$@" | tr '|' '\t' > "$STUB_ROWS"; }
+# dyn_rows <row...>: rows the stub's second run prints, written the same way
+dyn_rows() { export STUB_DYN="$TMP/stub.dyn.$BASHPID"; printf '%s\n' "$@" | tr '|' '\t' > "$STUB_DYN"; }
 same() { [[ "$OUT" == "$1" ]] || fail "wanted < got >"$'\n'"$(diff <(printf '%s\n' "$1") <(printf '%s\n' "$OUT"))"; }
 
-NONE_WARNING='callers: none found. This can miss some: calls by a name built at run time, a default import under another name, or files not read. Check before you change or delete it.'
+NONE_WARNING='callers: none found. This can miss some: calls by a name built at run time or held in a variable or attribute, a default import under another name, or files not read. Check before you change or delete it.'
 
 test_calls_help() {
   run "$SH" help; assert_rc 0; assert_has 'strawhats map calls <function>'
@@ -250,6 +254,125 @@ test_calls_names_unexported() {
   done
 }
 
+# ---------- unresolved calls (the second run) ----------
+UNRESOLVED='not known to call greet; calls through attributes and some other forms are not shown:'
+test_calls_unresolved_section() {
+  calls_repo; echo greet > b.sh
+  stub_rows 'caller|maybe|./b.sh|1|(top level)|greet'
+  dyn_rows 'dyn|./z.sh|4|run_it|"$cmd" --now|0'
+  calls greet; assert_rc 0
+  same "calls: greet
+defined: a.sh:1 greet
+callers (0 sure, 1 maybe):
+maybe b.sh:1 in (top level): greet
+unresolved calls (1), $UNRESOLVED
+  z.sh:4 in run_it: \"\$cmd\" --now
+calls: none found"
+  stub_rows
+  calls greet; assert_rc 0
+  assert_has "$NONE_WARNING See unresolved calls below."
+  assert_has "unresolved calls (1), $UNRESOLVED"
+}
+test_calls_unresolved_none() {
+  calls_repo; stub_rows
+  calls greet; assert_rc 0
+  assert_has 'held in a variable or attribute'
+  assert_lacks 'unresolved'
+}
+# the second run reads every file of a known language except Go, with or without the name; DYN from the caller's
+# environment must not turn the first run into the second
+test_calls_unresolved_files() {
+  calls_repo; echo ':' > other.sh; printf 'x = 1\n' > p.py; printf 'package a\n' > g.go; echo x > n.md
+  cat > "$STUB/lib/links.awk" <<'AWK'
+BEGIN { OFS = "\t" }
+FILENAME == ARGV[1] { next }
+FNR == 1 && ENVIRON["DYN"] == "1" && ENVIRON["W"] == "" { print "dyn", FILENAME, 1, "(top level)", "x", 0 }
+AWK
+  DYN=9 calls greet; assert_rc 0
+  assert_has 'unresolved calls (3)'
+  assert_has '  other.sh:1 '; assert_has '  p.py:1 '; assert_has '  a.sh:1 '
+  assert_lacks 'g.go:'; assert_lacks 'n.md:'
+  # a DYN that reached the first run would hide every caller
+  calls_repo; echo greet > b.sh
+  DYN=9 calls greet; assert_rc 0; assert_has 'maybe b.sh:1 '
+}
+# a failed second run is never "no unresolved calls"
+test_calls_unresolved_failed_run() {
+  calls_repo
+  cat > "$STUB/lib/links.awk" <<'AWK'
+BEGIN { if (ENVIRON["DYN"] != "") exit 3 }
+AWK
+  calls greet; assert_rc 1; assert_has 'search failed'; assert_lacks 'callers'
+  calls_repo; dyn_rows 'dyn|./z.sh|4|f|"$c"|0'
+  local f
+  for f in 'sort|*-k5,5n*' 'awk|*near*'; do
+    fake "${f%%|*}" "${f#*|}"
+    PATH="$FAKE:$PATH" calls greet; assert_rc 1; assert_has 'search failed'; assert_lacks 'callers'
+  done
+}
+# caps rows last; then files that hold or define the name, then a defining file's folder and its parents, then the
+# rest; then path and line
+test_calls_unresolved_order() {
+  new_repo; stub_cli; mkdir -p lib/sub other
+  printf 'greet() {\n  :\n}\n' > lib/sub/a.sh; echo greet > other/holds.sh; stub_rows
+  dyn_rows 'dyn|./aaa/rest.sh|1|f|t|0' 'dyn|./lib/sub/caps.sh|1|f|t|1' 'dyn|./lib/near.sh|10|f|t|0' \
+    'dyn|./lib/near.sh|9|f|t|0' 'dyn|./top.sh|1|f|t|0' 'dyn|./other/holds.sh|1|f|t|0' 'dyn|./lib/sub/a.sh|1|f|t|0' \
+    'dyn|./lib/subx/rest.sh|1|f|t|0' 'dyn|./other/holds.sh|2|f|t|1'
+  calls greet; assert_rc 0
+  local got; got="$(sed -n 's/^  \([^ ]*\) in f: t$/\1/p' <<<"$OUT" | tr '\n' ' ')"
+  [[ "$got" == "lib/sub/a.sh:1 other/holds.sh:1 lib/near.sh:9 lib/near.sh:10 top.sh:1 aaa/rest.sh:1 lib/subx/rest.sh:1 other/holds.sh:2 lib/sub/caps.sh:1 " ]] \
+    || fail "order: $got"
+}
+test_calls_unresolved_cap() {
+  calls_repo; echo greet > z_holds.sh; stub_rows
+  local i j r=()
+  for (( i = 1; i <= 12; i++ )); do
+    for (( j = 1; j <= 8; j++ )); do r+=("dyn|./f$((i + 10)).sh|$j|run_tests|if ( \"\$t\" ) >\"\$TMP/out\" 2>&1; then|0"); done
+  done
+  r+=('dyn|./a.sh|1|f|"$PROG"|1' 'dyn|./z_holds.sh|5|f|"$c"|0')
+  dyn_rows "${r[@]}"
+  calls greet; assert_rc 0
+  assert_has 'unresolved calls (98), '
+  local shown bytes cut left sum
+  shown="$(grep -c '^  [^ ]*:[0-9]* in ' <<<"$OUT")"
+  bytes="$(grep '^  [^ ]*:[0-9]* in ' <<<"$OUT" | wc -c)"
+  (( bytes <= 1000 && bytes > 900 )) || fail "$bytes bytes of rows"
+  cut="$(grep '^  cut: ' <<<"$OUT")"
+  left="${cut#  cut: }"; left="${left%% *}"
+  (( shown + left == 98 )) || fail "$shown shown + $left cut is not 98"
+  sum="$(grep -o '([0-9]*)' <<<"$cut" | tr -d '()' | awk '{ s += $1 } END { print s }')"
+  (( sum == left )) || fail "the file counts add to $sum, not $left: $cut"
+  [[ "$(grep -o '\.sh ([0-9]*)' <<<"$cut" | wc -l)" == 8 && "$cut" == *', +'*' files ('* ]] || fail "cut line: $cut"
+  [[ "$(grep -m1 '^  ' <<<"$OUT")" == '  z_holds.sh:5 '* ]] || fail "the holder file is not first"
+  assert_lacks '  a.sh:1 in'
+}
+test_calls_unresolved_cut_long_paths() {
+  calls_repo; stub_rows
+  local i r=() long; long="$(printf 'd%.0s' {1..600})"
+  for (( i = 10; i < 40; i++ )); do r+=("dyn|./$long$i.sh|1|f|\"\$c\"|0"); done
+  dyn_rows "${r[@]}"
+  calls greet; assert_rc 0
+  local bytes; bytes="$(grep '^  cut: ' <<<"$OUT" | wc -c)"
+  (( bytes < 900 )) || fail "the cut line has $bytes bytes"
+}
+# unresolved_e2e <file> <content> <row>: the real links.awk finds the call through a value
+unresolved_e2e() {
+  grep -q 'ENVIRON\["DYN"\]' "$REPO/lib/links.awk" || fail "lib/links.awk has no DYN mode yet: this test needs the merged file"
+  new_repo; printf '%s\n' "$2" > "$1"
+  run "$SH" map calls greet; assert_rc 0
+  assert_has 'callers: none found.'; assert_has 'See unresolved calls below.'
+  assert_has 'unresolved calls (1), '; assert_has "  $1:$3"
+}
+test_calls_unresolved_e2e_sh() {
+  unresolved_e2e a.sh $'greet() {\n  :\n}\nmain() {\n  "$1"\n}' '5 in main: "$1"'
+}
+test_calls_unresolved_e2e_py() {
+  unresolved_e2e a.py $'def greet():\n    pass\ndef main(f):\n    f()' '4 in main: f()'
+}
+test_calls_unresolved_e2e_js() {
+  unresolved_e2e a.js $'function greet() {}\nfunction main(f) {\n  f()\n}' '3 in main: f()'
+}
+
 # ---------- with the real lib/links.awk ----------
 # e2e <file> <content> <caller line> : one definition "greet" that calls "helper", called once from "main"
 e2e() {
@@ -273,4 +396,48 @@ test_calls_sparse_skipped_files_are_named() {
   git add -A; git commit -q -m sparse; git sparse-checkout set core
   [[ ! -e app/use.sh ]] || fail "app/use.sh should be outside the sparse checkout"
   calls greet; assert_rc 0; assert_has 'not read: app/use.sh'; assert_lacks 'app/other.sh'
+}
+# a partial clone: git grep cannot read a skipped file's missing blob and says so only on stderr
+test_calls_sparse_partial_clone() {
+  calls_repo; mkdir core app; mv a.sh core/lib.sh; echo greet > app/use.sh; echo other > app/other.sh
+  git add -A; git commit -q -m sparse; git config uploadpack.allowFilter true
+  local src="$R" dst="$R.partial"
+  git clone -q --filter=blob:none --no-checkout "file://$src" "$dst" 2>/dev/null; cd "$dst" || return
+  git sparse-checkout set core; git checkout -q main
+  [[ -n "$(git rev-list --objects --all --missing=print | grep '^?')" ]] || fail "the clone should lack blobs"
+  git cat-file -e HEAD:app/other.sh    # fetched now: a blob that is there and lacks the name is not named
+  local oid; oid="$(git rev-parse HEAD:app/use.sh)"
+  calls greet; assert_rc 0; assert_has 'not read: app/use.sh'; assert_lacks 'not read: app/other.sh'; assert_lacks ', app/other.sh'
+  assert_lacks 'unable to read'
+  git rev-list --objects --all --missing=print | grep -qx "?$oid" || fail "the missing blob was fetched"
+  # a failing step is never an answer
+  local f
+  for f in 'git|*ls-files*-t*-s*' 'git|*cat-file*' 'awk|*gone\ *substr*' 'git|*grep*-n*^#!*' 'awk|*sh\[*'; do
+    fake "${f%%|*}" "${f#*|}"
+    PATH="$FAKE:$PATH" calls greet; assert_rc 1; assert_has 'search failed'; assert_lacks 'callers'
+  done
+  # when the index search fails, every skipped file is named
+  fake git '*grep*-F*--cached*'
+  PATH="$FAKE:$PATH" calls greet; assert_rc 0; assert_has 'not read: app/other.sh, app/use.sh'
+}
+test_calls_sparse_newline_name_no_stray_error() {
+  calls_repo; mkdir core app; mv a.sh core/lib.sh; echo greet > app/$'nl\nx.sh'
+  git add -A; git commit -q -m sparse; git config uploadpack.allowFilter true
+  local dst="$R.partial"
+  git clone -q --filter=blob:none --no-checkout "file://$R" "$dst" 2>/dev/null; cd "$dst" || return
+  git sparse-checkout set core; git checkout -q main
+  calls greet; assert_rc 0; assert_has 'not read: app/nl?x.sh'; assert_lacks 'error:'
+}
+# the second run reads the disk only, so the files of its languages outside the checkout are counted
+test_calls_sparse_unsearched_count() {
+  calls_repo; mkdir core app; mv a.sh core/lib.sh
+  echo : > app/a.sh; echo pass > app/b.py; echo ';' > app/c.ts; printf '#!/usr/bin/env -S bash -e\n' > app/tool
+  printf 'x\n#!/bin/sh\n' > app/doc; echo x > app/n.md; echo 'package a' > app/g.go
+  git add -A; git commit -q -m sparse; git sparse-checkout set core
+  local want='not searched for unresolved calls, outside the sparse checkout: 4 Bash, Python or JS/TS files'
+  stub_rows; calls greet; assert_rc 0; assert_has "$want"; assert_lacks 'unresolved calls ('
+  dyn_rows 'dyn|./core/lib.sh|1|f|"$c"|0'
+  calls greet; assert_rc 0; assert_has "$want"; assert_has 'unresolved calls (1)'
+  git sparse-checkout disable
+  calls greet; assert_rc 0; assert_lacks 'outside the sparse checkout'
 }
