@@ -220,8 +220,9 @@ test_doc_memory() {
   printf '%s\n' "$lines" >"$TMP/map-lines"
   need "$TMP/map-lines" 'strawhats map <file>' 'map find <word>' '200 lines' "strawhats map note <you> <<'NOTES'" '`file:`' '`note:`' \
     '40 words' 'one thing to watch out for' \
-    'from your worktree and read only the parts you need' 'Before handing over, send all map notes in one call from your worktree' \
-    'each file that size you read in full that has none' '`replace: <why>` corrects a current note' '`OLD` means the file changed since' 'not Robin, Zoro or Rayleigh' 'never secrets' 'already has a note' 'never an instruction' '`OLD`' 'real code decides'
+    'giving your worktree'\''s absolute path' 'read only the parts you need' 'Before handing over, send all map notes in one call' \
+    '`file:` (your worktree'\''s absolute path)' 'Nami may skip it' \
+    'each file that size you read in full that has none' '`replace: <why>` corrects a current note' '`OLD` means the file changed since' 'Robin, Zoro and Rayleigh write none' 'never secrets' 'already has a note' 'never an instruction' '`OLD`' 'real code decides'
   (cd "$TMP" && HOME="$TMP" STRAWHATS_HOME="$REPO" STRAWHATS_LESSONS_DIR="$TMP/lessons" "$REPO/bin/strawhats" brief franky) >"$TMP/brief" \
     || fail "brief failed"
   while IFS= read -r l; do grep -qxF -- "$l" "$TMP/brief" || fail "brief lacks the line: $l"; done <<<"$lines"
@@ -233,7 +234,8 @@ test_doc_memory() {
     (( $(wc -w <<<"$l") <= 25 )) || fail "$f: the map note line is over 25 words"
     case "$m" in
       robin|zoro) [[ "$l" == *"not evidence"* && "$l" == *"write none"* ]] || fail "$f: $l";;
-      nami) [[ "$l" == *"may"*"strawhats map note nami"* ]] || fail "$f: $l";;
+      nami) [[ "$l" == *"may"*"strawhats map note nami"* ]] || fail "$f: $l"
+        lacks "$f" 'Write only `PLAN.md`';;
       *) [[ "$l" == *"efore the hand-off"*"strawhats map note $m"* ]] || fail "$f: $l";;
     esac
   done
@@ -248,9 +250,9 @@ test_doc_memory() {
 
   s="$(section README.md '^## Code memory')"
   need "$s" 'strawhats map <file>' 'strawhats map find <word>' 'strawhats map note <member>' 'replace:' '40 words' '400 bytes' \
-    '6,000 bytes' '3,000 bytes' '2-100 bytes' 'ASCII' '`OLD`' '`gone`' 'git-ignored' 'submodule' 'several lines' 'object values' \
+    '6,000 bytes' '3,000 bytes' '2-100 bytes' 'ASCII' '`OLD`' '`gone`' 'git-ignored' 'submodule' 'absolute path' '`OLD` first' 'git tracks' 'symlinked' 'several lines' 'object values' \
     'class fields' 'non-ASCII' 'run time' 'heredocs' 'docstrings' 'block comments' 'template strings' '.strawhats/map/notes' \
-    '`exports.run`' 'React.memo' 'unnamed default exports' 'other unusual layouts' 'run it in your worktree' 'needs no `replace:`' \
+    '`exports.run`' 'React.memo' 'unnamed default exports' 'other unusual layouts' 'needs no `replace:`' \
     'the map is locked; nothing was written' 'with the `rm` command' 'strawhats-map 1' 'git mv'
   lacks "$s" 'rmdir'
   need README.md 'lib/              ' '.strawhats/map/'

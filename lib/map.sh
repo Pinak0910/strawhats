@@ -57,12 +57,25 @@ map_ctx() {
   TOP="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not inside a worktree"
 }
 
-# map_format: sets MAP_BAD to why the notes file cannot be used, empty when it can (or does not exist yet)
+# map_linked_or_tracked: why this map cannot be trusted or written: it leads elsewhere, or came with the repository
+map_linked_or_tracked() {
+  local p tracked
+  for p in "$MAP_MAIN/.strawhats" "$MAP_DIR" "$NOTES"; do
+    [[ ! -L "$p" ]] || { echo "$p is a symlink: remove it"; return 0; }
+  done
+  tracked="$(git -C "$MAP_MAIN" ls-files -- .strawhats/map 2>/dev/null)" || tracked=unknown
+  [[ -z "$tracked" ]] || echo "git tracks .strawhats/map in $MAP_MAIN, so its notes may have come with the repository"
+}
+
+# map_format: reads the notes file, once, into SNAP, and sets MAP_BAD to why it cannot be used (empty when it can,
+# or does not exist yet). Everything after reads SNAP, so a write in between cannot mix two versions
 map_format() {
   local first=""
-  MAP_BAD=""
-  [[ -e "$NOTES" || -L "$NOTES" ]] || return 0
-  if [[ -f "$NOTES" && -r "$NOTES" ]]; then IFS= read -r first < "$NOTES" || true; fi
+  SNAP=""
+  MAP_BAD="$(map_linked_or_tracked)"
+  [[ -z "$MAP_BAD" && -e "$NOTES" ]] || return 0
+  [[ ! -f "$NOTES" || ! -r "$NOTES" ]] || SNAP="$(tr -d '\000' < "$NOTES")"
+  IFS= read -r first <<< "$SNAP" || true
   [[ "$first" != "strawhats-map $MAP_FORMAT" ]] || return 0
   if [[ "$first" =~ ^strawhats-map\ ([0-9]+)$ ]] && (( 10#${BASH_REMATCH[1]} > MAP_FORMAT )); then
     MAP_BAD="map format ${BASH_REMATCH[1]} is newer than this strawhats: update it"
@@ -70,7 +83,7 @@ map_format() {
     MAP_BAD="the first line of $NOTES is not 'strawhats-map <number>'"
   fi
 }
-map_notes() { [[ -f "$NOTES" ]] && echo "$NOTES" || echo /dev/null; }
+map_notes() { printf '%s\n' "$SNAP"; }
 
 # ---------- files ----------
 has_ctl() { [[ "$1" == *$CTL* || "$1" == *$C1* ]]; }
@@ -138,15 +151,14 @@ drop_ignored() {
 }
 
 # map_resolved: how the notes apply to this worktree. Lines "rank TAB state TAB path TAB copies TAB note", sorted:
-# one per current version, then OLD, then gone; "9 TAB damaged TAB n" when rows were skipped
+# OLD first (those need work), then one per current version, then gone; "9 TAB damaged TAB n" when rows were skipped
 map_resolved() (
   cd "$TOP" || exit 1
-  notes="$(map_notes)"
   list="$({
-      awk "$MAP_AWK"' FNR > 1 && row() { print P }' "$notes" | tr '\n' '\0'
+      awk "$MAP_AWK"' FNR > 1 && row() { print P }' <(map_notes) | tr '\n' '\0'
       git ls-files -s -z | tr '\n\0' '\001\n' | awk "$MAP_AWK"'
         FILENAME != "-" { if (FNR > 1 && row()) noted[H]; next }
-        { tab = index($0, "\t"); split($0, a, " "); if (a[2] in noted) print substr($0, tab + 1) }' "$notes" - | tr '\n' '\0'
+        { tab = index($0, "\t"); split($0, a, " "); if (a[2] in noted) print substr($0, tab + 1) }' <(map_notes) - | tr '\n' '\0'
     } | map_keep | sort -u | drop_ignored)"
   hashes=""
   [[ -z "$list" ]] || hashes="$(printf '%s\n' "$list" | git hash-object --no-filters --stdin-paths)"
@@ -161,13 +173,13 @@ map_resolved() (
         if (!(h in first)) { first[h] = q; seen[++ns] = h }
         copies[h]++
         if (q == hpath[h]) own[h] = q
-      } else if (q in last) print "2\tOLD\t" q "\t0\t" ptext[q]
+      } else if (q in last) print "1\tOLD\t" q "\t0\t" ptext[q]
     }
     END {
-      for (i = 1; i <= ns; i++) { h = seen[i]; print "1\tcurrent\t" ((h in own) ? own[h] : first[h]) "\t" copies[h] - 1 "\t" htext[h] }
+      for (i = 1; i <= ns; i++) { h = seen[i]; print "2\tcurrent\t" ((h in own) ? own[h] : first[h]) "\t" copies[h] - 1 "\t" htext[h] }
       for (i = 1; i <= nn; i++) { q = noted[i]; if (!(q in have) && !(last[q] in first)) print "3\tgone\t" q "\t0\t" ptext[q] }
       if (damaged) print "9\tdamaged\t" damaged
-    }' "$notes" - | sort -t $'\t' -k1,1 -k3,3
+    }' <(map_notes) - | sort -t $'\t' -k1,1 -k3,3
 )
 
 # ---------- commands ----------
@@ -195,7 +207,7 @@ map_file() {
   local abs="$FTOP/$FREL" bytes lines hit="" state="" epoch who path text date="" from="" scan
   bytes=$(( $(wc -c < "$abs") ))
   lines="$(awk 'END { print NR }' < "$abs")"
-  echo "file: $FREL ($bytes bytes, $lines lines)"
+  echo "file: $abs ($bytes bytes, $lines lines)"
   map_format
   if [[ -n "$MAP_BAD" ]]; then
     echo "note: not readable ($MAP_BAD)"
@@ -205,7 +217,7 @@ map_file() {
         if (H "" == ENVIRON["H_NOW"]) cur = E "\t" M "\t" P "\t" T
         if (P "" == ENVIRON["P_NOW"]) old = E "\t" M "\t" P "\t" T
       }
-      END { if (cur != "") print "current\t" cur; else if (old != "") print "OLD\t" old }' "$(map_notes)")"
+      END { if (cur != "") print "current\t" cur; else if (old != "") print "OLD\t" old }' <(map_notes))"
     if [[ -z "$hit" ]]; then
       echo "note: none"
     else
@@ -322,12 +334,12 @@ map_note() {
           [[ -z "${reasons[i]}" ]] || errors+=("line $n: a second replace: for this file")
           reasons[i]="=${line#replace: }"
         fi;;
-      *) errors+=("line $n: not a file:, note: or replace: line (a note is one line)");;
+      *) errors+=("line $n: must start in column 1 with 'file: ', 'note: ' or 'replace: ' (a note is one line)");;
     esac
   done
   (( i >= 0 || ${#errors[@]} )) || die "no notes on stdin (lines: file: <path>, note: <text>)"
 
-  local k hashes=() rels=() seen=" " text reason
+  local k hashes=() rels=() files=() seen=" " text reason
   for (( k = 0; k <= i; k++ )); do
     hashes[k]=""; rels[k]=""; text="${texts[k]}"; reason="${reasons[k]}"
     # before any message that repeats the path: it must not reach the terminal raw
@@ -339,11 +351,13 @@ map_note() {
     elif note_clean "${reason#=}"; then reasons[k]="$CLEAN"
     else errors+=("${paths[k]}: the replace: reason $ERR"); fi
     if ! map_resolve "${paths[k]}"; then errors+=("$ERR"); continue; fi
-    rels[k]="$FREL"; hashes[k]="$(file_hash)"
+    rels[k]="$FREL"; files[k]="$FTOP/$FREL"; hashes[k]="$(file_hash)"
     [[ "$seen" != *" ${hashes[k]} "* ]] || errors+=("${paths[k]}: the same contents twice in one call (one note per version)")
     seen+="${hashes[k]} "
   done
 
+  map_format
+  [[ -z "$MAP_BAD" ]] || die "nothing was written: $MAP_BAD"
   # first, so that the lock and the temp file never show in git
   mkdir -p "$MAP_MAIN/.git/info"
   exclude_crew "$MAP_MAIN"
@@ -355,11 +369,11 @@ map_note() {
   local cur
   for (( k = 0; k <= i; k++ )); do
     [[ -n "${hashes[k]}" ]] || continue
-    cur="$(H_NOW="${hashes[k]}" awk "$MAP_AWK"' FNR > 1 && row() && H "" == ENVIRON["H_NOW"] { c = M ": " T } END { print c }' "$(map_notes)")"
+    cur="$(H_NOW="${hashes[k]}" awk "$MAP_AWK"' FNR > 1 && row() && H "" == ENVIRON["H_NOW"] { c = M ": " T } END { print c }' <(map_notes))"
     if [[ -n "$cur" && "${reasons[k]}" == - ]]; then
-      errors+=("${paths[k]}: already noted by $cur (to correct it add a line: replace: <why>)")
+      errors+=("${paths[k]}: already noted by $cur (drop this block, or to correct it add a line: replace: <why>)")
     elif [[ -z "$cur" && "${reasons[k]}" != - ]]; then
-      errors+=("${paths[k]}: replace: but it has no current note")
+      errors+=("${paths[k]}: replace: but it has no current note (drop the replace: line)")
     fi
   done
   if (( ${#errors[@]} )); then
@@ -379,7 +393,7 @@ map_note() {
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$now" "${hashes[k]}" "$who" "${rels[k]}" "${texts[k]}" "${reasons[k]}" >> "$MAP_TMP"
   done
   mv -f "$MAP_TMP" "$NOTES"
-  for (( k = 0; k <= i; k++ )); do echo "noted: ${rels[k]}"; done
+  for (( k = 0; k <= i; k++ )); do echo "noted: ${files[k]}"; done
 }
 
 cmd_map() {
