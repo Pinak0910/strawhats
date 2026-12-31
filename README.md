@@ -244,6 +244,7 @@ note: the corrected note
 NOTES
 ```
 
+- If nothing arrives on stdin, `map note` gives up after 30 seconds (`STRAWHATS_NOTE_WAIT` changes the wait). Only the first byte is timed, so a slow writer is fine after it starts.
 - A path is absolute or relative to the current folder, and each checkout has its own version of a file. Give the file's absolute path in your worktree: `map <file>` and `noted:` show the absolute path of the file they read.
 - A note has at most 40 words and 400 bytes. One bad block and nothing is written; all problems are listed.
 - A file has one current note per version. A second one is refused unless the block has `replace:`, and the old row and the reason are kept. An `OLD` note needs no `replace:`.
@@ -268,12 +269,14 @@ The function list comes from simple patterns, so the code decides:
 - `sure`: a plain call of a name defined once in that language, with nothing that casts doubt. Still not proof.
 - `maybe`: everything else, such as callbacks, aliases, strings, trailing comments, or several functions with the same name. Open each one. It lists too much on purpose.
 - `not listed:` counts matching lines left out: whole-line comments and shell variables.
-- `not read:` names files that were not searched: matching files in other languages (Go and docs included), and unreadable files, submodules, nested repositories and links leaving the repository.
+- `not read:` names files that were not searched: matching files in other languages (Go and docs included), and unreadable files, submodules, nested repositories and links leaving the repository. It also names matching files outside a sparse checkout.
 - `cut:` says how many lines did not fit, and prints a `git grep` command that shows all matches.
+
+After the callers, "unresolved calls" lists places that call through a run-time value, such as `"$cmd" args`, `getattr(obj, name)()` or `obj[key]()`, with file, line and enclosing function. It is not a list of callers: any of them may or may not run your function. It does not show calls through a value held in an attribute, decorators, or callables that are only passed on. A long list is cut, with a count per file. Files outside a sparse checkout are not searched for these; their count is given.
 
 Limits, so "none found" never means unused:
 
-- Missed: calls by a name built at run time, a default import under another name, an alias of an alias or one used in another file, files git ignores, and calls made inside functions the function list does not find.
+- Missed as callers: calls by a name built at run time or held in a variable or attribute, a default import under another name, an alias of an alias or one used in another file, files git ignores, and calls made inside functions the function list does not find.
 - Wrongly `sure` is possible: a Bash function named like an installed command outside POSIX and coreutils (`git`, `jq`), called where it is not loaded; a second definition that is not listed; names bound inside a string (`eval`, `exec`).
 - Go is not read: a Go file, or a name defined only in Go and mentioned nowhere else it can read, gets a message instead of a list.
 - The header of [`lib/links.awk`](lib/links.awk) lists the rest.
