@@ -47,6 +47,9 @@ test_calls_unknown() {
   calls_repo
   calls nosuch; assert_rc 1
   assert_has 'no function called nosuch'; assert_has '(exact case; try: strawhats map find nosuch)'
+  echo 'nosuch --now' > n.md
+  calls nosuch; assert_rc 1; assert_has 'not read: n.md'
+  rm n.md
   echo 'nosuch --now' > b.sh
   calls nosuch; assert_rc 0
   assert_has 'defined: not found in Bash, Python or JS/TS files'
@@ -105,6 +108,7 @@ many_callers() {
   for (( i = 1; i <= $2; i++ )); do r+=("caller|maybe|./y.sh|$i|main|greet"); done
   stub_rows "${r[@]}"
 }
+hint() { printf "git grep -nwFa -e '%s' -- :/; git grep -nwFa --untracked -e '%s' -- :/" "$1" "$1"; }
 # check_cut <sure> <maybe>: listed plus cut is every caller, sure ones first, within 4,000 bytes
 check_cut() {
   local last s m bytes left lsure
@@ -114,7 +118,7 @@ check_cut() {
   bytes="$(grep -E '^(sure|maybe) ' <<<"$OUT" | wc -c)"
   (( bytes <= 4000 && bytes > 3900 )) || fail "$bytes bytes of callers"
   last="${OUT##*$'\n'}"; left=$(( $1 + $2 - s - m )); lsure=$(( $1 - s ))
-  [[ "$last" == "cut: $left more callers ($lsure sure); see all with: git grep -nwFa --untracked -e 'greet'" ]] \
+  [[ "$last" == "cut: $left more callers ($lsure sure); see all with: $(hint greet)" ]] \
     || fail "listed $s sure, $m maybe; last line: $last"
   (( m == 0 || lsure == 0 )) || fail "a maybe is listed while a sure is cut"
 }
@@ -138,7 +142,10 @@ test_calls_limit_calls() {
   bytes="$(grep -E '^(calls from|sure |maybe )' <<<"$OUT" | wc -c)"
   (( bytes <= 2000 )) || fail "$bytes bytes of calls"
   listed="$(grep -cE '^(sure|maybe) ' <<<"$OUT")"; left=$(( 200 - listed )); more=$(( 101 - ndefs ))
-  [[ "${OUT##*$'\n'}" == "cut: $more more definitions, $left more calls ("*" sure); see all with: "* ]] || fail "last: ${OUT##*$'\n'}"
+  local lsure=$(( 100 - $(grep -c '^sure ' <<<"$OUT") ))
+  [[ "${OUT##*$'\n'}" == "cut: $more more definitions, $left more calls ($lsure sure), "*" more calls headings; see all with: $(hint greet)" ]] \
+    || [[ "${OUT##*$'\n'}" == "cut: $more more definitions, $left more calls ($lsure sure); see all with: $(hint greet)" ]] \
+    || fail "last: ${OUT##*$'\n'}"
 }
 # AC-8, the files: untracked, marked -diff, holding a NUL, unmerged; links and nested repositories are named
 test_calls_files() {
@@ -169,6 +176,78 @@ test_calls_temp_removed() {
   printf 'BEGIN { exit 3 }\n' > "$STUB/lib/links.awk"
   TMPDIR="$t" calls greet; assert_rc 1; assert_has 'search failed'
   [[ -z "$(ls -A "$t")" ]] || fail "left behind: $(ls -A "$t")"
+}
+
+# the printed command, run from a subfolder, must reach every caller: root files and ignored tracked ones
+test_calls_cut_hint_runs() {
+  calls_repo; mkdir sub
+  echo greet > cfg.sh; echo cfg.sh > .gitignore; git add -f cfg.sh
+  echo greet > new.sh
+  many_callers 0 300; cd sub || exit 1
+  calls greet; assert_rc 0
+  local found; found="$(eval "${OUT##*see all with: }")"
+  [[ "$found" == *cfg.sh:1:* && "$found" == *new.sh:1:* ]] || fail "the hint finds: $found"
+}
+test_calls_tracked_ignored() {
+  calls_repo; echo greet > cfg.sh; echo cfg.sh > .gitignore; git add -f cfg.sh
+  calls greet; assert_rc 0; assert_has 'maybe cfg.sh:1 '
+}
+# fake <program> <pattern>: that program on PATH fails when its arguments match
+fake() {
+  local d real; d="$(mktemp -d "$TMP/fake.XXXXXX")"; real="$(command -v "$1")"
+  printf '#!/bin/sh\ncase "$*" in %s) exit 2;; esac\nexec %s "$@"\n' "$2" "$real" > "$d/$1"
+  chmod +x "$d/$1"; FAKE="$d"
+}
+# a failing step is never an answer
+test_calls_search_failures() {
+  calls_repo; echo greet > b.sh
+  local f
+  for f in 'sort|*-k2,2r*' 'sort|*-k6,6n*' 'sort|*-k3,3n*' 'grep|*^caller*' 'grep|*^skip*' 'git|grep*' 'git|grep*--untracked*'; do
+    fake "${f%%|*}" "${f#*|}"
+    PATH="$FAKE:$PATH" calls greet; assert_rc 1; assert_has 'search failed'; assert_lacks 'callers'
+  done
+  printf 'BEGIN { exit 3 }\n' > "$STUB/lib/scan.awk"
+  calls greet; assert_rc 1; assert_has 'search failed'
+}
+test_calls_not_searched() {
+  calls_repo
+  echo greet > u.sh; chmod 0 u.sh
+  git init -q nested; echo greet > nested/n.sh
+  echo greet > "$TMP/outside.$BASHPID"; ln -s "$TMP/outside.$BASHPID" link.sh
+  ln -s a.sh inside.sh
+  calls greet; assert_rc 0
+  [[ -r u.sh ]] && return 0     # root reads anything
+  assert_has 'not read: link.sh, nested, u.sh'; assert_lacks 'inside.sh'
+}
+test_calls_exact_name() {
+  new_repo; stub_cli
+  printf 'my.fn() {\n  :\n}\ngreet() {\n  :\n}\n' > a.sh
+  echo myxfn > x.md; calls my.fn; assert_rc 0; assert_lacks 'x.md'
+  printf 'Greet\ngreeting\n' > g.md; calls greet; assert_rc 0; assert_lacks 'g.md'
+  printf 'function run() {}\n' > r.js; printf 'run()\n' > s.js
+  calls exports.run; assert_rc 0; assert_has 'maybe s.js:1 '
+}
+test_calls_file_and_class_names() {
+  calls_repo; echo x > greet; printf 'class Foo:\n    pass\n' > f.py
+  calls greet; assert_rc 0; assert_has 'defined: a.sh:1 greet'
+  calls 'class Foo'; assert_rc 0; assert_has 'defined: f.py:1 class Foo'
+  printf 'def sh():\n    pass\n' > s.py
+  calls a.sh; assert_rc 1; assert_has 'give a function name, not a file'
+}
+test_calls_dropped_heading_and_nul() {
+  calls_repo; cp a.sh b.sh
+  local i r=()
+  for (( i = 1; i <= 90; i++ )); do r+=("callee|sure|./a.sh:1|fn$i|./c.sh:$i|$i"); done
+  stub_rows "${r[@]}"
+  calls greet; assert_rc 0; assert_has '1 more calls headings'
+  unset STUB_ROWS; printf 'greet "a\0b"\n' > n.sh
+  calls greet; assert_rc 0; assert_lacks 'null byte'
+}
+test_calls_names_unexported() {
+  local n list; list=" $(sed -n '/export -n MAP_FORMAT/,/unset CDPATH/p' "$REPO/lib/map.sh" | tr '\\\n' '  ') "
+  for n in $(sed -n '/^map_calls() {/,/^}/s/^  local //p' "$REPO/lib/map.sh" | sed 's/=([^)]*)//g; s/="[^"]*"//g'); do
+    [[ "$list" == *" $n "* ]] || fail "$n is not in cmd_map's export -n list"
+  done
 }
 
 # ---------- with the real lib/links.awk ----------
