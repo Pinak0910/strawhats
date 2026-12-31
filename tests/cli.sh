@@ -445,10 +445,137 @@ test_brief_lessons_are_newest_and_counted() {
   assert_has eta-line; assert_has proj-2; assert_lacks proj-1; assert_has "(1 older not shown: "
   STRAWHATS_BRIEF_LESSONS=1 run "$SH" brief franky; assert_has les-7; assert_lacks les-6
 }
+# plan_has_all: a dev's brief that could not be cut safely holds everything and says so
+plan_has_all() {
+  run "$SH" brief usopp; assert_rc 0; assert_has "(plan not cut: "
+  local w; for w in usopp-work shared-contract shared-ac franky-work; do assert_has "$w"; done
+  assert_lacks "not your slice: cut"
+}
+# two_slices <line in F> <line in U> [extra tail]
+two_slices() {
+  printf '# PLAN\n## Slices\n### Slice F (Franky)\nfranky-work\n%s\n### Slice U (Usopp)\nusopp-work\n%s\n### Interface\nshared-contract\n## Acceptance checklist\n- AC-1: shared-ac\n' "$1" "$2" > "$SD/PLAN.md"
+}
+test_brief_unclosed_fence_in_the_other_slice() { brief_repo; two_slices '```' 'x'; plan_has_all; }
+test_brief_unclosed_fence_one_stray_in_each_slice() { brief_repo; two_slices '```' '```'; plan_has_all; }
+test_brief_unclosed_fence_strays_hiding_the_checklist() {
+  brief_repo
+  printf '### Slice U (Usopp)\nusopp-work\n### Slice F (Franky)\nfranky-work\n```\n## Acceptance checklist\n- AC-1: shared-ac\n```\n### Interface\nshared-contract\n' > "$SD/PLAN.md"
+  plan_has_all
+}
+test_brief_unclosed_fence_strays_hiding_the_interface() {
+  brief_repo
+  printf '### Slice U (Usopp)\nusopp-work\n### Slice F (Franky)\nfranky-work\n```\n### Interface\nshared-contract\n```\n## Acceptance checklist\n- AC-1: shared-ac\n' > "$SD/PLAN.md"
+  plan_has_all
+}
+test_brief_balanced_fences_are_still_cut() {
+  brief_repo
+  local f
+  for f in $'~~~\n```\n~~~' $'````\n```\n````' $'```inline``` text' $'```sh\nls\n```' 'no-fence'; do
+    two_slices "$f"$'\nfranky-secret' 'x'
+    run "$SH" brief usopp; assert_has "not your slice: cut"; assert_has shared-ac; assert_has shared-contract
+    assert_lacks franky-secret; assert_lacks "plan not cut"
+  done
+}
+test_brief_lessons_dropped_lines_are_counted_with_the_file() {
+  brief_repo; export STRAWHATS_LESSONS_DIR="$TMP/brief-drop"
+  printf 'plain-one\n## heading-two\n1. numbered-three\n' > "$SD/lessons.md"
+  run "$SH" brief franky; assert_rc 0; assert_has "(3 other lines not shown: $SD/lessons.md)"
+  printf 'plain-one\n* star-lesson\n' > "$SD/lessons.md"
+  run "$SH" brief franky; assert_has "* star-lesson"; assert_has "(1 other lines not shown: $SD/lessons.md)"
+  mkdir -p "$STRAWHATS_LESSONS_DIR"; printf '## local-head\n- local-one\n' > "$STRAWHATS_LESSONS_DIR/franky.md"
+  run "$SH" brief franky; assert_has "(1 other lines not shown: strawhats lessons franky)"
+}
+test_brief_lessons_normal_journal_drops_nothing() {
+  brief_repo; export STRAWHATS_LESSONS_DIR="$TMP/brief-clean"
+  local m; for m in nami franky usopp robin zoro brook rayleigh chopper; do
+    run "$SH" brief "$m"; assert_rc 0; assert_lacks "other lines not shown"
+    echo "les-local" | "$SH" learn "$m" >/dev/null
+    run "$SH" brief "$m"; assert_has les-local; assert_lacks "other lines not shown"
+  done
+}
+# Franky 1: a dropped lesson must not take uncounted text with it
+test_brief_lessons_text_under_an_unprinted_lesson_is_counted() {
+  brief_repo
+  { printf -- '- a1\n  indented-a1\n## head\nplain\n1. numbered\n'; printf -- '- a%s\n' 2 3 4 5 6 7; } > "$SD/lessons.md"
+  run "$SH" brief franky; assert_rc 0; assert_lacks "- a2"; assert_has "- a3"
+  assert_has "(2 older not shown: $SD/lessons.md)"; assert_has "(3 other lines not shown: $SD/lessons.md)"
+}
+# Franky 2: only "### Slice" headings are slices
+test_brief_unclosed_fence_name_in_a_non_slice_heading() {
+  brief_repo; two_slices '```' '```'
+  sed -i 's/^## Slices$/### Notes (Usopp)\n## Slices/' "$SD/PLAN.md"
+  plan_has_all
+}
+test_brief_non_slice_heading_with_a_name_is_not_cut() {
+  brief_repo; two_slices 'x' 'x'
+  sed -i 's/^### Interface$/### Interface (Franky)/' "$SD/PLAN.md"
+  run "$SH" brief usopp; assert_rc 0; assert_has shared-contract; assert_has usopp-work; assert_lacks franky-work
+}
+# Franky 3: a backslash in the project path is not an escape
+test_brief_prints_paths_with_backslashes_unchanged() {
+  local TMP="$TMP/"'a\nb'; mkdir -p "$TMP"
+  brief_repo; printf 'plain-one\n' > "$SD/lessons.md"; "$SH" say zoro usopp "hidden-one"
+  run "$SH" brief franky; assert_rc 0
+  assert_has "(1 other lines not shown: $SD/lessons.md)"; assert_has "(1 entries between others not shown) all: $SD/DISCUSSION.md"
+}
+test_brief_talk_shows_every_decision_and_hand_text() {
+  brief_repo
+  "$SH" say zoro usopp "hidden-one"
+  printf '\nunsigned-note\n\n**DECISION (Luffy):** bold-decision\n\n- DECISION: bullet-decision\n\n## Huddle outcome\nhuddle-text\n\n## Later\nlater-text\n' >> "$SD/DISCUSSION.md"
+  "$SH" say luffy usopp $'**DECISION (Luffy):** said-bold'
+  "$SH" say luffy usopp $'- DECISION: said-bullet'
+  "$SH" say usopp zoro "hidden-two"
+  printf '\nafter-hidden-note\n' >> "$SD/DISCUSSION.md"
+  run "$SH" brief franky; assert_rc 0
+  local w; for w in unsigned-note bold-decision bullet-decision "## Huddle outcome" huddle-text later-text said-bold said-bullet after-hidden-note \
+    "(2 entries between others not shown) all: $SD/DISCUSSION.md"; do assert_has "$w"; done
+  assert_lacks hidden-one; assert_lacks hidden-two
+  # an entry that never got its signature may hold hand-written text: show it
+  printf '\n**Zoro → Usopp** `2026-01-01 00:00:00`\n\nunsigned-entry\n\n## Later\nswallowed-text\n' >> "$SD/DISCUSSION.md"
+  run "$SH" brief franky; assert_has unsigned-entry; assert_has swallowed-text
+}
+test_brief_names_left_out_charter_sections_and_full() {
+  brief_repo; run "$SH" brief franky; assert_rc 0; assert_has "read it with: strawhats brief franky --full"
+  local head h n=0; head="$(grep -m1 '^# Charter rules' <<< "$OUT")"
+  [[ "$head" == *"$REPO/CREW.md"* ]] || fail "no CREW.md path: $head"
+  while IFS= read -r h; do
+    case "$h" in "Talk format"*|"Decision rules"*|"Non-negotiables"*|"Memory and evolution"*) [[ "$head" != *"$h"* ]] || fail "kept section listed: $h";;
+      *) n=$((n + 1)); [[ "$head" == *"$h"* ]] || fail "left-out section not named: $h in $head";; esac
+  done < <(sed -n 's/^## //p' "$REPO/CREW.md")
+  (( n > 0 )) || fail "no left-out headings read from CREW.md"
+}
+test_brief_is_smaller_than_the_files_it_replaces() {
+  brief_repo; export STRAWHATS_LESSONS_DIR="$TMP/brief-size"
+  local m before after stage
+  rm "$SD/PLAN.md"
+  for stage in fresh filled; do
+    if [[ "$stage" == filled ]]; then
+      write_plan; "$SH" say zoro franky "a message"; "$SH" say luffy all "DECISION (Luffy): go"
+      echo "- proj-lesson" >> "$SD/lessons.md"
+      for m in nami franky usopp robin zoro brook rayleigh chopper; do echo "local lesson" | "$SH" learn "$m" >/dev/null; done
+    fi
+    for m in nami franky usopp robin zoro brook rayleigh chopper; do
+      before=$({ cat "$REPO/CREW.md"; "$SH" lessons "$m"; cat "$SD/lessons.md" "$SD/DISCUSSION.md"; [[ ! -f "$SD/PLAN.md" ]] || cat "$SD/PLAN.md"; } | wc -c)
+      after=$("$SH" brief "$m" | wc -c)
+      (( after > 0 && after < before )) || fail "$stage $m: brief $after bytes, files $before"
+    done
+  done
+}
 test_brief_without_active_run_shows_no_old_plan() {
-  brief_repo; "$SH" state done-local
-  run "$SH" brief franky; assert_rc 0; assert_has "no active run here"; assert_has "## Non-negotiables"; assert_lacks shared-approach
-  mkdir "$TMP/nogit"; cd "$TMP/nogit"; run "$SH" brief franky; assert_rc 0; assert_has "no active run here"
+  brief_repo; "$SH" say luffy all "old-message"; echo "- old-lesson" > "$SD/lessons.md"
+  local state
+  for state in done-local pr-opened stale; do
+    case "$state" in
+      done-local) "$SH" state done-local;;
+      pr-opened) printf 'pr-opened\nurl\n' > "$SD/STATE";;
+      stale) printf 'running\n\n' > "$SD/STATE"; touch -t 202001010000 "$SD/STATUS.md"; state="running, stale";;
+    esac
+    run "$SH" brief brook; assert_rc 0; assert_has "no active run here: last run $state"; assert_has "## Non-negotiables"
+    local w; for w in "$SD/PLAN.md" "$SD/DISCUSSION.md" "$SD/lessons.md"; do assert_has "$w"; done
+    for w in shared-approach old-message old-lesson; do assert_lacks "$w"; done
+    run "$SH" brief robin; assert_has "$SD/PLAN.md"; assert_lacks "$SD/DISCUSSION.md"
+  done
+  mkdir "$TMP/nogit"; cd "$TMP/nogit"; run "$SH" brief franky; assert_rc 0; assert_has "no active run here"; assert_lacks "last run"
 }
 test_brief_is_read_only_and_checks_arguments() {
   brief_repo; cd "$CREW"

@@ -441,57 +441,113 @@ cmd_say() {
 # Whatever it leaves out is named in the output with the way to read it: a silent cut would cost a rework round.
 # brief_charter: the rules every member needs, taken from CREW.md itself so they can't drift; whole file if one is missing
 brief_charter() {
-  local h out="" part
-  for h in "## Talk format" "## Decision rules" "## Non-negotiables" "## Memory and evolution"; do
+  local h out="" part left
+  local keep=("## Talk format" "## Decision rules" "## Non-negotiables" "## Memory and evolution")
+  for h in "${keep[@]}"; do
     part="$(awk -v h="$h" '/^## / { on = (index($0, h) == 1) } on && NF' "$ROOT/CREW.md")"
     [[ -n "$part" ]] || { cat "$ROOT/CREW.md"; return 0; }
     out+="$part"$'\n'
   done
-  printf '# Charter rules (all of it: %s)\n%s' "$ROOT/CREW.md" "$out"
+  left="$(awk -v keep="$(printf '%s|' "${keep[@]}")" '
+    BEGIN { n = split(keep, k, "|") }
+    /^## / { for (i = 1; i < n; i++) if (index($0, k[i]) == 1) next
+             list = list (list == "" ? "" : "; ") substr($0, 4) }
+    END { print (list == "" ? "none" : list) }' "$ROOT/CREW.md")"
+  printf '# Charter rules (from %s; sections left out: %s)\n%s' "$ROOT/CREW.md" "$left" "$out"
 }
-# brief_lessons <n> <how to read all>: the newest n "- " lessons on stdin, plus the newest est/actual line (ETAs need it)
+# brief_lessons <n> <how to read all>: the newest n "- " or "* " lessons on stdin, plus the newest est/actual line (ETAs
+# need it); any other line that isn't shown is counted, unindented text under a lesson that isn't shown included, except
+# the journal's own title and intro. Paths reach awk through ENVIRON: -v would expand backslashes in them
 brief_lessons() {
-  awk -v n="$1" -v all="$2" '
-    /^- / { item[++c] = $0; if (/est\/actual/) eta = c; next }
-    /^#/ || !NF { next }
-    c { item[c] = item[c] "\n" $0 }
+  BRIEF_ALL="$2" awk -v n="$1" '
+    BEGIN { all = ENVIRON["BRIEF_ALL"] }
+    /^[-*] / { item[++c] = $0; if (/est\/actual/) eta = c; next }
+    !NF || /^# .*journal$/ || /^# Local lessons/ || /^Lessons from past voyages\./ || /^Format: `- / { next }
+    /^#/ || !c { other++; next }
+    { item[c] = item[c] "\n" $0 }
     END {
-      if (!c) { print "none"; exit }
+      if (!c) print "none"
       from = c - n + 1; if (from < 1) from = 1
       if (eta && eta < from) { print item[eta]; shown = 1 }
+      for (i = 1; i < from; i++) {
+        if (i == eta) continue
+        k = split(item[i], part, "\n")
+        for (j = 2; j <= k; j++) if (part[j] !~ /^[ \t]/) other++
+      }
       for (i = from; i <= c; i++) print item[i]
       left = from - 1 - shown; if (left > 0) printf "(%d older not shown: %s)\n", left, all
+      if (other) printf "(%d other lines not shown: %s)\n", other, all
     }'
 }
-# brief_plan <member> <full 0|1>: PLAN.md; for a member with a slice, the body of every other "### Slice X (Name)" is cut
+# brief_plan <member> <full 0|1>: PLAN.md; for a member with a slice, the body of every other "### Slice X (Name)" is cut.
+# If a code fence could make the cut wrong (never closed, or a heading he needs is only inside one), nothing is cut.
 brief_plan() {
   local own=0
-  if (( ! $2 )) && grep -qiE "^###.*\($1\)" "$SD/PLAN.md"; then own=1; fi
-  awk -v me="($1)" -v own="$own" '
-    /^[ \t]*(```|~~~)/ { fence = !fence }
-    !fence && /^##?#? / {
-      cut = (own && /^### / && tolower($0) ~ /\((franky|usopp|chopper)\)/ && !index(tolower($0), me))
-      if (cut) { print; print "(not your slice: cut)"; next }
+  if (( ! $2 )) && grep -qiE "^### +slice.*\($1\)" "$SD/PLAN.md"; then own=1; fi
+  awk -v me="($1)" -v own="$own" -v full="strawhats brief $1 --full" '
+    function seen(k) { if (fch == "") out[k] = 1; else quoted[k] = 1 }
+    { line[NR] = $0; low = tolower($0) }
+    /^[ \t]*(````*|~~~~*)/ {
+      s = $0; sub(/^[ \t]*/, "", s); ch = substr(s, 1, 1)
+      for (n = 1; substr(s, n + 1, 1) == ch; n++) ;
+      rest = substr(s, n + 1)
+      if (fch == "") { if (ch != "`" || !index(rest, "`")) { fch = ch; len = n } }
+      else if (ch == fch && n >= len && rest ~ /^[ \t\r]*$/) fch = ""
+      next
     }
-    cut && !/^[-* \t]*Owns:/ { next }
-    NF' "$SD/PLAN.md"
+    /^##?#? / { if (fch == "") head[NR] = 1 }
+    low ~ /^### +slice/ && index(low, me) { seen("mine") }
+    low ~ /^## +acceptance/ { seen("acc") }
+    low ~ /^### +interface/ { seen("iface") }
+    END {
+      if (own) {
+        if (fch != "") why = "a code fence is never closed"
+        else if (!out["mine"]) why = "your slice has no heading outside a code fence"
+        else if (quoted["acc"] && !out["acc"]) why = "the Acceptance heading is only inside a code fence"
+        else if (quoted["iface"] && !out["iface"]) why = "the Interface heading is only inside a code fence"
+        if (why != "") { print "(plan not cut: " why ")"; own = 0 }
+      }
+      for (i = 1; i <= NR; i++) {
+        $0 = line[i]; low = tolower($0)
+        if (head[i]) {
+          cut = (own && low ~ /^### +slice/ && low ~ /\((franky|usopp|chopper)\)/ && !index(low, me))
+          if (cut) { print; print "(not your slice: cut; read it with: " full ")"; continue }
+        }
+        if (cut && !/^[-* \t]*Owns:/) continue
+        if (NF) print
+      }
+    }' "$SD/PLAN.md"
 }
-# brief_talk <member>: DISCUSSION.md entries to him, to all or from him, and every DECISION, hand-written ones included
+# brief_talk <member>: DISCUSSION.md "say" entries to him, to all or from him, every DECISION and all hand-written text.
+# A "say" entry ends at its sender's signature; one that never got it is shown, as it may hold hand-written text.
 brief_talk() {
-  awk -v me="$1" '
-    function flush() { if (body != "") { if (show) printf "%s", body; else hidden++ } body = ""; show = 0 }
+  BRIEF_ALL="$SD/DISCUSSION.md" awk -v me="$1" '
+    function flush() { if (body != "") { if (show || said != "") printf "%s", body; else hidden++ } body = ""; show = 1; said = "" }
+    BEGIN { show = 1; all = ENVIRON["BRIEF_ALL"] }
     /^\*\*[A-Za-z]+ → [A-Za-z]+\*\* `/ {
       flush(); h = $0; sub(/\*\* `.*/, "", h); sub(/^\*\*/, "", h)
-      split(tolower(h), w, " → "); show = (w[1] == me || w[2] == me || w[2] == "all"); body = "[" h "]\n"; said = 1; next
+      split(h, w, " → "); said = w[1]; show = (tolower(w[1]) == me || tolower(w[2]) == me || tolower(w[2]) == "all")
+      body = "[" h "]\n"; next
     }
-    /^— [A-Za-z]+$/ { said = 0; next }
-    !said && (/^DECISION/ || /^## /) { flush() }
-    /^DECISION/ { show = 1 }
-    /^# Discussion/ || /^Proposals, critiques and decisions\./ || !NF { next }
+    said != "" && $0 == "— " said { said = ""; flush(); next }
+    said != "" && /^[-* \t]*DECISION/ { show = 1 }
+    !NF || (said == "" && (/^# Discussion/ || /^Proposals, critiques and decisions\./)) { next }
     { body = body $0 "\n" }
-    END { flush(); if (hidden) printf "(%d entries between others not shown)\n", hidden }' "$SD/DISCUSSION.md"
+    END { flush(); if (hidden) printf "(%d entries between others not shown) all: %s\n", hidden, all }' "$SD/DISCUSSION.md"
 }
-
+# brief_idle <member>: no run is active; point to the last run's files without printing any of their text
+brief_idle() {
+  local sd="" state f paths="" files=(PLAN.md DISCUSSION.md lessons.md)
+  ! in_git || sd="$(main_dir)/.strawhats"
+  [[ "$1" != robin ]] || files=(PLAN.md lessons.md)        # she judges the code, not the story
+  if [[ -n "$sd" ]]; then
+    for f in "${files[@]}"; do [[ ! -f "$sd/$f" ]] || paths+="${paths:+, }$sd/$f"; done
+  fi
+  if [[ -z "$paths" ]]; then printf '\n(no active run here: no plan, messages or project lessons)\n'; return 0; fi
+  state="$(run_state "$sd")"
+  [[ ! "$state" =~ ^(running|waiting)$ ]] || state+=", stale"
+  printf '\n(no active run here: last run %s; not loaded, open only if your job needs it: %s)\n' "${state:-unknown}" "$paths"
+}
 cmd_brief() {
   local usage="usage: strawhats brief <member> [--full]" m full=0 n="${STRAWHATS_BRIEF_LESSONS:-5}" journal
   (( $# == 1 || $# == 2 )) || die "$usage"
@@ -506,7 +562,7 @@ cmd_brief() {
   brief_lessons "$n" "strawhats lessons $m" <<< "$journal"
   # an old, finished run must not hand its plan to a new spawn
   if ! in_git || ! run_active "$(main_dir)/.strawhats"; then
-    printf '\n(no active run here: no plan, messages or project lessons)\n'; return 0
+    brief_idle "$m"; return 0
   fi
   ctx
   if [[ -f "$SD/lessons.md" ]]; then
