@@ -72,7 +72,7 @@ Discussion never runs long. Luffy ends it with a DECISION line when a cap is hit
 
 ## 4. Build — the pair
 1. Decide the build wave's split first (Split rule, step 4.3), so an idle dev huddles with a slice. Then `strawhats worktree <member>` for each member who builds (feature: franky and usopp; bugfix: chopper and the picked dev).
-2. **Huddle.** Spawn the pair in parallel (two Agent calls in one message). Each reads PLAN.md and returns a proposal of at most 10 lines for their part and the interface between them. Each member logs their own proposal with `strawhats say`; you do not relay it.
+2. **Huddle.** Spawn the pair in parallel (two Agent calls in one message). Each reads PLAN.md and returns a proposal of at most 10 lines for their part and the interface between them. Each of the pair logs their proposal to the other, `strawhats say <self> <partner>`, so both briefs show it; you do not relay it.
    - If the proposals agree on the interface, skip the critique swap and record that.
    - Otherwise SendMessage each the other's proposal for one critique and a final position. Where they still differ, decide with a DECISION line.
 3. **Build.** Spawn each fresh (in parallel when both have work) with their worktree and slice name; the huddle outcome and the DECISION lines reach them through the brief. Each builds, runs the tests and commits on their own branch. In a bugfix, Chopper first commits the failing test, runs `strawhats scope chopper`, and only then `strawhats merge chopper`; then you run `strawhats worktree <dev>` to sync the dev, who fixes.
