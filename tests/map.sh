@@ -31,7 +31,7 @@ new_repo() {
   SD="$R/.strawhats"
 }
 
-for f in "$REPO"/tests/map/*.sh; do source "$f"; done
+for f in "$REPO"/tests/map/*.sh; do source "$f" || { echo "cannot load $f" >&2; exit 1; }; done
 
 if [[ "${1:-}" == cost ]]; then
   declare -F map_cost >/dev/null || { echo "map_cost is not defined in tests/map/*.sh" >&2; exit 1; }

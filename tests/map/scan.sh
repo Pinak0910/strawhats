@@ -51,11 +51,13 @@ class Store(Base):
         pass
 class Plain:
     pass
+class Box[T]:
+    pass
 x = define(1)
 # def commented():
 classify(x)
 PY
-  scans "$(want ./a.py '0 py' '2 top' '4 fetch' '6 class Store' '7 get' '9 put' '11 class Plain')" ./a.py
+  scans "$(want ./a.py '0 py' '2 top' '4 fetch' '6 class Store' '7 get' '9 put' '11 class Plain' '13 class Box')" ./a.py
 }
 
 test_scan_go() {
@@ -139,12 +141,30 @@ x[y] = function () {
 a.b(c = () => {
 isMap.working = (
 export const CHARS: List = ([
+export const Card = React.memo((props) => {
+const Row = memo(function Row(props) {
+const In = React.forwardRef<HTMLInputElement, Props>((props, ref) => (
+const save = useCallback(async (x) => {
+const Deep = memo(forwardRef(({
+const Same = React.memo(Card)
+const cached = useCallback(fn, [])
+const total = useMemo(() => 1, [])
+  get value() {
+  *items() {
+  public handle(x) {
+  protected override foo(x) {
+export abstract class Z {
+const id = async<T>(x: T) => x
+  else (x) {
+function foo;
+function_like x
 JS
   scans "$(want ./a.ts '0 js' '1 plain' '2 fetchIt' '3 gen' '4 class Widget' '5 constructor' '6 load' '7 $reset' '8 get' '9 render' \
     '22 arrow' '23 bare' '24 typed' '25 fn' '26 gen2' '27 long' '28 longer' '29 Comp' '35 class Ambient' \
     '36 Card' '37 createUser' '41 secret' '42 load' '43 get' '44 set' \
     '46 exports.run' '47 exports.named' '48 build' '49 module.exports' '50 module.exports.z' '51 Foo.prototype.bar' \
-    '52 this.on_click' '53 window.a.b')" ./a.ts
+    '52 this.on_click' '53 window.a.b' \
+    '63 Card' '64 Row' '65 In' '66 save' '67 Deep' '71 value' '72 items' '73 handle' '74 foo' '75 class Z' '76 id')" ./a.ts
 }
 
 test_scan_language_choice() {
@@ -159,9 +179,9 @@ test_scan_language_choice() {
     ./a.sh ./a.bash ./a.py ./a.pyi ./a.js ./a.jsx ./a.mjs ./a.cjs ./a.ts ./a.tsx ./a.mts ./a.cts ./a.go
   printf '#!/bin/sh\nf() {\n' > s1; printf '#!/usr/bin/env bash\n' > s2; printf '#! /usr/bin/env -S python3 -u\ndef f():\n' > s3
   printf '#!/usr/local/bin/node\n' > s4; printf '#!/usr/bin/perl\nf() {\n' > n1; printf '#!/usr/bin/env fish\n' > n2
-  printf 'f() {\n' > n3; printf 'f() {\ndef g():\n' > n4.txt; : > empty.sh; echo 'x=1' > none.sh
-  scans "$(want ./s1 '0 sh' '2 f'; want ./s2 '0 sh'; want ./s3 '0 py' '2 f'; want ./s4 '0 js'; want ./none.sh '0 sh')" \
-    ./s1 ./s2 ./s3 ./s4 ./n1 ./n2 ./n3 ./n4.txt ./empty.sh ./none.sh
+  printf '#!/bin/dash\nf() {\n' > s5; printf '#!/usr/bin/nodejs\n' > s6; printf 'f() {\n' > n3; printf 'f() {\ndef g():\n' > n4.txt; : > empty.sh; echo 'x=1' > none.sh
+  scans "$(want ./s1 '0 sh' '2 f'; want ./s2 '0 sh'; want ./s3 '0 py' '2 f'; want ./s4 '0 js'; want ./s5 '0 sh' '2 f'; want ./s6 '0 js'; want ./none.sh '0 sh')" \
+    ./s1 ./s2 ./s3 ./s4 ./s5 ./s6 ./n1 ./n2 ./n3 ./n4.txt ./empty.sh ./none.sh
 }
 
 test_scan_hard_input() {
@@ -177,4 +197,15 @@ test_scan_hard_input() {
   scans "$(want ./bom.sh '0 sh' '1 bom'; want ./bomtool '0 sh' '2 f')" ./bom.sh ./bomtool
   scans "$(want './x=1 \t.py' '0 py' '1 a' '2 class B'; want ./b.sh '0 sh' '1 ok' '3 last'; want ./bin.sh '0 sh' '1 f'
     want "$PWD/b.sh" '0 sh' '1 ok' '3 last')" './x=1 \t.py' ./b.sh ./bin.sh "$PWD/b.sh"
+}
+
+test_runner_stops_on_a_broken_test_file() {
+  scan_dir
+  mkdir -p tests/map
+  cp "$REPO/tests/map.sh" "$REPO/tests/lib.sh" tests/
+  echo 'test_fine() { :; }' > tests/map/a.sh
+  echo 'test_broken() {' > tests/map/b.sh
+  run bash tests/map.sh
+  assert_rc_ne 0
+  assert_has 'cannot load'
 }

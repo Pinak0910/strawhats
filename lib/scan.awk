@@ -1,5 +1,14 @@
 # Lists functions for `strawhats map`, one rule set per language. Plain POSIX awk: no {n}, no gawk functions.
 # Use: LC_ALL=C awk -f lib/scan.awk ./path...    Out: <path> TAB <line> TAB <name>; line 0 names the language.
+#
+# Missed: methods with a signature over several lines; functions as object values or class fields; non-ASCII names;
+# names made at run time; lines over 1,000 bytes; computed (a[x] =) and chained (a = b = function) assignments;
+# all but the first name of "const a = ..., b = ..."; a value that starts on the next line or inside an extra "(";
+# a property with a bare "(" at line end; functions wrapped in a call other than memo, forwardRef or useCallback;
+# unnamed default exports; a variable whose type holds an arrow; a destructured parameter whose type opens on the
+# same line; a Bash function that does not start its line.
+# Wrongly listed: code inside heredocs, docstrings, block comments, template strings and quoted scripts (awk in a
+# shell file); a value that only opens a bracket at line end ("const ok = (", "const x = ({").
 
 function lang_of(path, first,   word, i, n, w) {
   if (path ~ /\.(sh|bash)$/) return "sh"
@@ -54,6 +63,8 @@ function scan_go(s,   n) {
 }
 # is what follows "name =" a function?
 function js_value(r,   j) {
+  # a function wrapped by React is still that function
+  while (sub(/^(React\.)?(memo|forwardRef|useCallback)[ \t]*(<[^()]*>)?\([ \t]*/, "", r)) {}
   if (r ~ /^(async[ \t]+)?function([^A-Za-z0-9_$]|$)/) return 1
   if (r ~ /^async[ \t(<]/) sub(/^async[ \t]*/, "", r)
   sub(/^<[^()]*>[ \t]*/, "", r)    # generics

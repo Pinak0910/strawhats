@@ -224,7 +224,7 @@ What it cannot see: changes to git-ignored files, edits hidden with `git update-
 
 ## Code memory
 
-`strawhats map` lets a member learn what a file does without reading all of it. A script lists the functions (also ones assigned to a property, by dotted name such as `exports.run`) on each call, so the list is never stale; only crewmates' notes are stored. It uses Bash, git and standard text tools, and no model tokens.
+`strawhats map` lets a member learn what a file does without reading all of it. A script lists the functions (also ones assigned to a property, by dotted name such as `exports.run`) on each call, so the list is never stale; only crewmates' notes are stored. It uses Bash, git and standard text tools, and making the list costs no model tokens.
 
 | Command | What it prints |
 |---|---|
@@ -243,8 +243,9 @@ note: the corrected note
 NOTES
 ```
 
+- A path is relative to the current folder, so run it in your worktree.
 - A note has at most 40 words and 400 bytes. One bad block and nothing is written; all problems are listed.
-- A file has one current note per version. A second one is refused unless the block has `replace:`, and the old row and the reason are kept.
+- A file has one current note per version. A second one is refused unless the block has `replace:`, and the old row and the reason are kept. An `OLD` note needs no `replace:`.
 - A note belongs to the file's exact contents. `OLD` means the file changed since it was written. A file renamed and edited has no note.
 - `gone` means a noted file is not usable in this worktree: deleted, git-ignored, a symlink, a folder or unreadable. After a rename, the new name shows in `map` once git tracks it (`git mv` or `git add`).
 - Limits: the function list and the index stop at 6,000 bytes, `find` at 3,000 bytes of names and 3,000 of notes. A `cut:` line says what is left out.
@@ -252,12 +253,12 @@ NOTES
 
 Notes live in `.strawhats/map/notes` in the main checkout: shared by all worktrees, never committed, kept across runs. The first line is `strawhats-map 1`; an older strawhats refuses to write to a newer format. Delete `.strawhats/map/` to start over.
 
-One writer at a time: if you see `the map is locked; nothing was written` and no `strawhats map` is running, remove the lock with the `rmdir` command the message prints.
+One writer at a time: if you see `the map is locked; nothing was written` and no `strawhats map` is running, remove the lock with the `rm` command the message prints.
 
 The function list comes from simple patterns, so the code decides:
 
-- Missed: methods with a signature over several lines, functions as object values or class fields, non-ASCII names, names made at run time, lines over 1,000 bytes, computed (`a[x] =`) and chained (`a = b = function`) assignments, all but the first name of `const a = …, b = …`, a value that starts on the next line or inside an extra `(`, a property with a bare `(` at line end, a destructured parameter whose type opens on the same line, and a Bash function that does not start its line.
-- Wrongly listed: code inside heredocs, docstrings, block comments, template strings and quoted scripts (awk inside a shell file). Also a value that only opens a bracket at line end (`const ok = (`, `const x = ({`).
+- Missed: methods with a signature over several lines, functions as object values or class fields, non-ASCII names, names made at run time, functions wrapped in a call other than `React.memo`, `forwardRef` or `useCallback`, unnamed default exports, and other unusual layouts.
+- Wrongly listed: code inside heredocs, docstrings, block comments and template strings.
 
 ## Safety rails
 
