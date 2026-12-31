@@ -64,24 +64,25 @@ map_linked_or_tracked() {
     [[ ! -L "$p" ]] || { echo "$p is a symlink: remove it"; return 0; }
   done
   # a submodule is one entry, .strawhats itself: nothing under it is listed
-  tracked="$(git -C "$MAP_MAIN" ls-files -- .strawhats 2>/dev/null)" || tracked=unknown
-  if [[ "$tracked" == .strawhats ]]; then what=".strawhats itself"; p=.strawhats
+  # any case: a disk that ignores case reads .Strawhats as .strawhats (literal pathspecs would switch the magic off)
+  tracked="$(GIT_LITERAL_PATHSPECS=0 git -C "$MAP_MAIN" ls-files -- ':(icase).strawhats' 2>/dev/null)" || tracked=unknown
+  if [[ "${tracked,,}" == .strawhats ]]; then what=".strawhats itself"
   else
-    tracked="$(git -C "$MAP_MAIN" ls-files -- .strawhats/map 2>/dev/null)" || tracked=unknown
-    what=.strawhats/map; p=.strawhats/map
+    tracked="$(GIT_LITERAL_PATHSPECS=0 git -C "$MAP_MAIN" ls-files -- ':(icase).strawhats/map' 2>/dev/null)" || tracked=unknown
+    what=.strawhats/map
   fi
-  [[ -z "$tracked" ]] || echo "git tracks $what in $MAP_MAIN, so its notes may have come with the repository (only if the notes are yours, run: git -C '$MAP_MAIN' rm -r --cached $p)"
+  [[ -z "$tracked" ]] || echo "git tracks $what in $MAP_MAIN, so the notes came with the repository: ask the user"
 }
 
-# map_format: reads the notes file, once, into SNAP, and sets MAP_BAD to why it cannot be used (empty when it can,
-# or does not exist yet). Everything after reads SNAP, so a write in between cannot mix two versions
+# map_format: reads the notes file, once, into MAP_SNAP, and sets MAP_BAD to why it cannot be used (empty when it can,
+# or does not exist yet). Everything after reads MAP_SNAP, so a write in between cannot mix two versions
 map_format() {
   local first=""
-  SNAP=""
+  MAP_SNAP=""
   MAP_BAD="$(map_linked_or_tracked)"
   [[ -z "$MAP_BAD" && -e "$NOTES" ]] || return 0
-  [[ ! -f "$NOTES" || ! -r "$NOTES" ]] || SNAP="$(tr -d '\000' < "$NOTES")"
-  IFS= read -r first <<< "$SNAP" || true
+  [[ ! -f "$NOTES" || ! -r "$NOTES" ]] || MAP_SNAP="$(tr -d '\000' < "$NOTES")"
+  IFS= read -r first <<< "$MAP_SNAP" || true
   [[ "$first" != "strawhats-map $MAP_FORMAT" ]] || return 0
   if [[ "$first" =~ ^strawhats-map\ ([0-9]+)$ ]] && (( 10#${BASH_REMATCH[1]} > MAP_FORMAT )); then
     MAP_BAD="map format ${BASH_REMATCH[1]} is newer than this strawhats: update it"
@@ -89,7 +90,7 @@ map_format() {
     MAP_BAD="the first line of $NOTES is not 'strawhats-map <number>'"
   fi
 }
-map_notes() { printf '%s\n' "$SNAP"; }
+map_notes() { printf '%s\n' "$MAP_SNAP"; }
 
 # ---------- files ----------
 has_ctl() { [[ "$1" == *$CTL* || "$1" == *$C1* ]]; }
@@ -404,6 +405,13 @@ map_note() {
 
 cmd_map() {
   export LC_ALL=C          # sizes are bytes, and awk must not reinterpret file names
+  # Note text must never reach a child's environment (one string over 128 KB and no program starts). A name the
+  # caller exported stays exported when assigned here, local or not, so un-export every name this file assigns
+  set +a
+  export -n MAP_FORMAT MAP_LIMIT FIND_LIMIT CTL C1 MAP_LIB MAP_AWK MAP_COMMON MAP_MAIN MAP_DIR NOTES TOP \
+    MAP_BAD MAP_SNAP FTOP FREL ERR CLEAN MAP_TMP MAP_LOCK abs base bytes common cur date dir epoch errors files \
+    first found from hashes hit i ignored k line lines list lock n names notes now out p path paths piece \
+    rc reason reasons rels scan seen starts state stop t tracked text texts w what who word d
   unset CDPATH
   map_ctx
   case "${1-}" in
