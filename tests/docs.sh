@@ -215,6 +215,8 @@ test_doc_version() {
   v="$(python3 -c 'import json; print(json.load(open(".claude-plugin/plugin.json"))["version"])')"
   [[ "$(printf '0.9.0\n%s\n' "$v" | sort -V | head -n 1)" == 0.9.0 ]] || fail "plugin version $v is older than 0.9.0"
   need README.md "After updating to $v" "shows $v."
+  local other; other="$(grep -F 'After updating to' README.md | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | grep -vFx "$v" || true)"
+  [[ -z "$other" ]] || fail "a README.md 'After updating to' line names another version than $v: $other"
   [[ "$(grep -m1 '^## ' CHANGELOG.md)" == "## $v" ]] || fail "the top CHANGELOG.md entry is not '## $v'"
   new="$(grep -n -m1 '^## 0\.9\.0' CHANGELOG.md | cut -d: -f1)"; old="$(grep -n -m1 '^## 0\.8\.0' CHANGELOG.md | cut -d: -f1)"
   [[ -n "$new" && -n "$old" ]] && (( new < old )) || fail "CHANGELOG.md needs '## 0.9.0' above '## 0.8.0'"
@@ -232,10 +234,12 @@ test_doc_brief() {
   need skills/go/SKILL.md 'first run `strawhats brief <name>`' 'strawhats brief <name> --full' "log every DECISION in DISCUSSION.md before you spawn"
   need CREW.md "## Talk format" "Never shorten an error message"
   need README.md "strawhats brief <member> [--full]" "STRAWHATS_BRIEF_LESSONS"
-  need agents/nami.md '`### Interface`'
-  need "$(section skills/go/SKILL.md '^## 4[.]')" 'strawhats say <self> <partner>'
+  need agents/nami.md '`### Interface`' '`### Slice F (Franky)`'
+  need "$(section skills/go/SKILL.md '^## 4[.]')" 'strawhats say <self> <partner>' \
+    "log the agreed interface, or your choice where they still differ, as a DECISION line"
   need "$(section README.md '^### Keeping crew talk small')" "sections left out" "names \`--full\`" "plan is printed whole" \
-    "hand-written text" "other lines it does not show" "finished or stale" "Robin gets no \`DISCUSSION.md\` path"
+    "hand-written text" "other lines it does not show" "finished or stale" "Robin gets no \`DISCUSSION.md\` path" \
+    "never closed" "only inside one" "Only \`### Slice\` headings are slices"
 }
 
 test_doc_rayleigh() {

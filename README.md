@@ -110,7 +110,7 @@ Whatever it cuts, it says so and where to read it:
 - The charter header lists the sections left out, and each cut slice names `--full`.
 - Older lessons, and other lines it does not show from a lesson file, are counted with where to read them.
 - Only other members' `strawhats say` entries are hidden, and they are counted.
-- If a code fence in `PLAN.md` is left open, or holds a `## ` or `### Slice` line, the plan is printed whole, with the reason.
+- Only `### Slice` headings are slices. If a code fence in `PLAN.md` is never closed, or your own slice, Acceptance or Interface heading is only inside one, the plan is printed whole, with the reason.
 
 Robin gets no messages, because she judges the code, not the story. Nami, Brook and Rayleigh get the path of the plan, and Brook and Rayleigh the path of the discussion. Without an active run it prints only the charter rules and journal lessons. If the last run is finished or stale, it also names its state and the plan, discussion and lessons paths, never their text; Robin gets no `DISCUSSION.md` path. Luffy reads the full files.
 
