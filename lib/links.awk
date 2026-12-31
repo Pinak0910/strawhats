@@ -22,6 +22,19 @@
 # Bash function named like any other installed command (git, awk's gawk, jq), called where it is not loaded.
 # Wrong enclosing name: indentation that does not follow the blocks; a Bash function whose closing line is not at its
 # own indent.
+#
+# DYN=1 (W empty) lists instead, one row per line, the calls that go through a run-time value (see "DYN=1" below).
+# Bash: a command word that holds an expansion. Python and JS/TS: a callee ending in ")" or "]", or a plain name
+# bound as a parameter or local; getattr with a computed name; eval, exec, new Function.
+# Not listed, so missed: calls held in an attribute (self.on_done()), decorators, functions only passed on, Reflect;
+# Bash: a command word holding "/" ("$DIR/run", "$DIR/$name"), a command handed to a wrapper other than command,
+# builtin, exec, env, nohup, xargs, sudo, doas, timeout, nice, ionice, setsid, stdbuf, time, eval, trap, find -exec
+# and "sh -c" (a project's own retry "$cmd", parallel, ssh, watch), and code inside a heredoc;
+# Python and JS/TS: a value imported from another module, a name imported from require("x").same, a name also
+# defined by def, function or class in the same scope, a "match ... case" capture, "(" on another line than its
+# callee, tagged templates, a field inside an f-string that runs over lines, and code behind a quote or "/" in JSX
+# text or a regular expression that the reader takes wrongly; every line over 1,000 bytes.
+# Listed although the name may say what runs: a module-level alias or factory result (get_ident = _thread.get_ident).
 
 # ---------- small helpers ----------
 function isword(c) { return c ~ /[A-Za-z0-9_]/ }
@@ -113,6 +126,7 @@ function heredoc_word(rest,   q, j) {
 }
 # py states: """  '''  and " or ' for a string carried on by a backslash
 function read_py(s,   i, j, n, c, q, three) {
+  if (!top && s !~ /["'#]/) return    # nothing on the line can start a string or a comment
   n = length(s)
   for (i = 1; i <= n; i++) {
     c = substr(s, i, 1); three = substr(s, i, 3)
@@ -131,14 +145,15 @@ function read_py(s,   i, j, n, c, q, three) {
 }
 # js states: t template  c code inside ${ }  b block comment
 function read_js(s,   i, n, c, two, t, q, before, cls) {
+  if (!top && s !~ /["'`\/]/) return
   n = length(s)
   for (i = 1; i <= n; i++) {
     c = substr(s, i, 1); two = substr(s, i, 2); t = top ? st[top] : ""
-    if (t == "b") { if (two == "*/") { unsafe(open, i + 1); open = 0; top--; i++; if (top) open = i + 1 } }
+    if (t == "b") { if (two == "*/") { unsafe(open, i + 1); open = 0; top--; i++; if (top && !(DYN && st[top] == "c")) open = i + 1 } }
     else if (t == "t") {
       if (c == "\\") i++
       else if (c == "`") { top--; if (!top || st[top] != "t") { unsafe(open, i); open = 0 } }
-      else if (two == "${") { push("c"); i++ }
+      else if (two == "${") { push("c"); i++; if (DYN) { unsafe(open, i); open = 0 } }
     }
     else if (two == "//") { unsafe(i, n); break }
     else if (two == "/*") { if (!open) open = i; push("b"); blockls = (ltrim(substr(s, 1, i - 1)) == ""); i++ }
@@ -146,7 +161,7 @@ function read_js(s,   i, n, c, two, t, q, before, cls) {
     else if (c == "\"" || c == "'") {
       q = i
       for (i++; i <= n && substr(s, i, 1) != c; i++) if (substr(s, i, 1) == "\\") i++
-      unsafe(q, i)
+      if (DYN && i == n + 1) i = q; else unsafe(q, i)
     }
     else if (c == "/") {    # a regular expression, if a value may start here
       before = rtrim(substr(s, 1, i - 1))
@@ -163,7 +178,7 @@ function read_js(s,   i, n, c, two, t, q, before, cls) {
       }
     }
     else if (t == "c" && c == "{") push("c")
-    else if (t == "c" && c == "}") top--
+    else if (t == "c" && c == "}") { top--; if (DYN && st[top] == "t") open = i }
   }
   if (open) { unsafe(open, n + 1); open = 1 }
 }
@@ -184,7 +199,7 @@ function comment_line(i,   s, at) {
 function read_file(   i, s, t, pending, cur) {
   top = 0; open = 0; nh = 0; blockls = 0; pending = 1
   for (i = 1; i <= n; i++) {
-    ln = i; s = L[i]; Q[i] = ""
+    ln = i; s = L[i]; Q[i] = ""; BC[i] = top && st[top] == "b"
     ms[i] = top > 0; blk[i] = 0
     if (lang == "js" && top && st[top] == "b") { ms[i] = 0; if (blockls) blk[i] = 1; else ms[i] = 1 }
     if (lang == "sh") ms[i] = top > 0 && bad_sh(st[top])
@@ -423,14 +438,18 @@ function sure_sh(i, p, name,   s, pre, a, b, rest, q, c, x, sub_, prev) {
   return 0
 }
 # may "name |" be the start of a case pattern? rest: what follows the name, continued lines joined
-function case_pattern(i, pre, rest,   k, j, c, depth) {
+function case_pattern(i, pre, rest,   k, j, c, depth, quote) {
   for (k = i; rest ~ /\\$/ && k < n; ) { sub(/\\$/, "", rest); rest = rest L[++k] }
   if (ltrim(rest) !~ /^\|([^|]|$)/) return 0
   if (pre ~ /(^|[^$])\([ \t]*$/) return 1
   rest = pre rest
   for (j = 1; j <= length(rest); j++) {
     c = substr(rest, j, 1)
-    if (c == "(") depth++
+    # a quoted or escaped bracket is text
+    if (c == "\\" && quote != "'") j++
+    else if (quote != "") { if (c == quote) quote = "" }
+    else if (c == "\"" || c == "'") quote = c
+    else if (c == "(") depth++
     else if (c == ")" && --depth < 0) return 1
   }
   return 0
@@ -538,11 +557,33 @@ function sure_pj(i, p, name,   s, pre, a, b, c, dp, dl, text) {
   if (dp != path) return indent_of(text) == 0 && (name in GOOD)
   return indent_of(text) == 0 || held(i, dl)
 }
-# is line i inside the function that holds this file's definition at line dl, and not left of it?
-function held(i, dl,   d, h, ind) {
-  ind = indent_of(L[dl])
-  for (d = 1; d <= nd_[path]; d++) if (FROM[d] < dl && dl <= TO[d] && IND[d] < ind) h = d
-  return h && FROM[h] <= i && i <= TO[h] && indent_of(L[i]) >= ind && L[FROM[h]] !~ /(^|[^A-Za-z0-9_$.])class[ \t]/
+# is line i inside the block that holds this file's JS definition at line dl? The block is the innermost { } around
+# it, named or not, so a callback or an IIFE holds its own names and a sibling callback does not see them. It must
+# open a body (not a class or an object) and close at the indent it opened at.
+function held(i, dl,   k, j, len, s, c, d, open_, before, a) {
+  if (lang != "js") return 0
+  if (!(path in BLOCKS)) {
+    BLOCKS[path] = 1
+    for (k = 1; k <= n; k++) {
+      s = L[k]; len = length(s)
+      if (d) { AROUND[path, k] = open_[d] }
+      if (com[k] || len > 1000) continue
+      for (j = 1; j <= len; j++) {
+        c = substr(s, j, 1)
+        if ((c != "{" && c != "}") || quoted(k, j)) continue
+        if (c == "{") {
+          open_[++d] = k; before = rtrim(substr(s, 1, j - 1))
+          BODY[path, k] = before !~ /([=(,:\[?&|]|(^|[^A-Za-z0-9_$.])return)$/ && before !~ /(^|[^A-Za-z0-9_$.])(class|interface)[ \t]/
+        } else if (d) {
+          a = open_[d--]
+          if (indent_of(L[a]) == indent_of(s)) CLOSE[path, a] = k
+        }
+      }
+    }
+  }
+  if (!((path, dl) in AROUND)) return 0
+  a = AROUND[path, dl]
+  return BODY[path, a] && ((path, a) in CLOSE) && a < i && i <= CLOSE[path, a]
 }
 # S sure, M maybe, V shell variable, C comment
 function classify(i, p, name,   s, a, b, bb, var) {
@@ -655,8 +696,684 @@ function links_file(   i, d, k, s, p, key, name, m, at, best, c, use, text, insi
     print "callee\t" (CCLASS[CORDER[k]] == "S" ? "sure" : "maybe") "\t" path ":" FROM[d] "\t" name "\t" t "\t" i
   }
 }
+# ---------- DYN=1: where calls through a run-time value are (not who they call) ----------
+# Out: dyn TAB path TAB line TAB enclosing TAB text TAB caps; caps is 1 when every reason on the line is a Bash
+# variable named in capitals (usually a program path).
+function dyn_hit(line, caps) { HIT[line] = 1; if (!caps) NOCAPS[line] = 1 }
+
+# --- Bash: a small lexer. Every command position holds a command word; a word holding an expansion is a row. ---
+# frames: C top, S $(, P (, B `, K case (all code); D " , Q ' , E $' , V ${ , M (( , T [[ , A =(
+function sh_code(t) { return t ~ /^[CSPBK]$/ }
+function sh_push(t,   c) {
+  FT[++fd] = t
+  if (sh_code(t)) { CF[fd] = fd; CP[fd] = 1; MODE[fd] = ""; SKIPW[fd] = 0; OSKIP[fd] = 0; sh_reset(fd) }
+  else CF[fd] = CF[fd - 1]
+  MD[fd] = 0
+  # what stands inside (( )) is not part of the word around it
+  if (t == "M") { c = CF[fd]; SVON[fd] = WON[c]; SVR[fd] = WR[c]; SVX[fd] = WX[c]; SVN[fd] = WNC[c]; SVS[fd] = WSL[c] }
+}
+function sh_reset(f) { WON[f] = 0; WR[f] = ""; WX[f] = 0; WSL[f] = 0; WNC[f] = 0; WAR[f] = 0 }
+function sh_add(s,   f) { f = CF[fd]; if (!WON[f]) { WON[f] = 1; WL[f] = ln } WR[f] = WR[f] s }
+# the "$" at s[i]: note the expansion on the current word, open its frame, return the last position used
+function sh_dollar(s, i,   c, f, name, rest) {
+  c = substr(s, i + 1, 1); f = CF[fd]
+  if (substr(s, i + 1, 2) == "((") { sh_add("$(())"); WAR[f] = 1; sh_push("M"); return i + 2 }
+  if (c == "(") { sh_add("$()"); WX[f] = 1; WNC[f] = 1; sh_push("S"); return i + 1 }
+  if (c == "{") {
+    sh_add("${"); WX[f] = 1
+    rest = substr(s, i + 2); sub(/^[#!]/, "", rest); match(rest, /^[A-Za-z0-9_]*/)
+    if (substr(rest, 1, RLENGTH) !~ /^[A-Z_][A-Z0-9_]*$/) WNC[f] = 1
+    sh_push("V"); return i + 1
+  }
+  if (c == "'") { sh_add("$'"); sh_push("E"); return i + 1 }
+  if (c ~ /[A-Za-z_]/) {
+    match(substr(s, i + 1), /^[A-Za-z0-9_]+/); name = substr(s, i + 1, RLENGTH)
+    sh_add("$" name); WX[f] = 1
+    if (name !~ /^[A-Z_][A-Z0-9_]*$/) WNC[f] = 1
+    return i + RLENGTH
+  }
+  if (c ~ /^[0-9@*#?!$-]$/) { sh_add("$" c); WX[f] = 1; WNC[f] = 1; return i + 1 }
+  sh_add("$"); return i
+}
+# a word without its quotes, for the code that trap and -c carry
+function dequote(w,   i, n, c, q, out) {
+  n = length(w)
+  for (i = 1; i <= n; i++) {
+    c = substr(w, i, 1)
+    if (q == "'") { if (c == "'") q = ""; else out = out c }
+    else if (c == "\\") {
+      c = substr(w, ++i, 1)
+      if (q == "\"" && c !~ /^["\\$`]$/) out = out "\\"
+      out = out c
+    }
+    else if (c == "\"") q = q == "" ? c : ""
+    else if (c == "'" && q == "") q = c
+    else if (c == "$" && q == "" && substr(w, i + 1, 1) == "'") continue
+    else out = out c
+  }
+  return out
+}
+function job(text, line) { njob++; JOB[njob] = text; JLINE[njob] = line }
+# does option word o of wrapper w take the next word as its value?
+function takes_value(w, o,   set, i) {
+  if (o ~ /^--/) return o ~ /^--(user|group|signal|kill-after|adjustment|unset|chdir|max-args|max-procs|delimiter|arg-file|replace-str|host|prompt|role|type)$/
+  set = w == "sudo" || w == "doas" ? "ughpCrtUDR" : w == "xargs" ? "nPILdEsa" : w == "timeout" ? "sk" : \
+        w == "nice" || w == "ionice" ? "ncpt" : w == "env" ? "uCS" : w == "exec" ? "a" : w == "stdbuf" ? "ioe" : ""
+  for (i = 2; i <= length(o); i++) if (index(set, substr(o, i, 1))) return i == length(o)
+  return 0
+}
+function sh_word(   f, r, base, x) {
+  f = CF[fd]
+  if (!WON[f]) return
+  r = WR[f]
+  if (SKIPW[f]) { SKIPW[f] = 0; sh_reset(f); return }
+  if (FT[f] == "K" && KPAT[f]) {
+    sh_reset(f)
+    if (r == "esac" && f == fd) { fd--; CP[CF[fd]] = 0 }
+    return
+  }
+  if (MODE[f] == "case") { MODE[f] = "casein"; sh_reset(f); return }
+  if (MODE[f] == "casein") { sh_reset(f); if (r == "in") { MODE[f] = ""; sh_push("K"); KPAT[fd] = 1 } return }
+  if (MODE[f] == "for") { if (r == "do") { MODE[f] = ""; CP[f] = 1 } sh_reset(f); return }
+  if (MODE[f] == "fname") { MODE[f] = ""; CP[f] = 1; sh_reset(f); return }
+  if (CP[f]) {
+    if (MODE[f] == "wrap") {
+      if (OSKIP[f]) { OSKIP[f] = 0; sh_reset(f); return }
+      if (r ~ /^-/) {
+        if (WRAPPER[f] == "command" && r ~ /^-[pvV]*[vV]/) { CP[f] = 0; MODE[f] = "" }
+        else if (takes_value(WRAPPER[f], r)) OSKIP[f] = 1
+        sh_reset(f); return
+      }
+      if (NPOS[f] > 0) { NPOS[f]--; sh_reset(f); return }
+      if (r ~ /^[A-Za-z_][A-Za-z0-9_]*=/ || r ~ /^\+?[0-9.]+[smhd]?$/) { sh_reset(f); return }
+      MODE[f] = ""
+    }
+    if (r ~ /^[A-Za-z_][A-Za-z0-9_]*(\[.*\])?\+?=/) { sh_reset(f); return }
+    if (r ~ /^(then|do|else|elif|if|while|until|!|\{|coproc)$/) { sh_reset(f); return }
+    if (r ~ /^(fi|done|\})$/) { CP[f] = 0; sh_reset(f); return }
+    if (r == "esac") { CP[f] = 0; sh_reset(f); if (FT[f] == "K" && f == fd) { fd--; CP[CF[fd]] = 0 } return }
+    if (r == "case" || r == "for" || r == "select" || r == "function") {
+      MODE[f] = r == "case" ? "case" : r == "function" ? "fname" : "for"; CP[f] = 0; sh_reset(f); return
+    }
+    if (r == "[[") { sh_reset(f); CP[f] = 0; sh_push("T"); return }
+    CP[f] = 0
+    if ((WX[f] || (WAR[f] && r != "$(())" && r != "\"$(())\"")) && !WSL[f]) dyn_hit(WL[f], !WNC[f] && !WAR[f])
+    base = r; gsub(/["'\\]/, "", base)
+    if (base == "$BASH" || base == "$SHELL" || base == "${BASH}" || base == "${SHELL}") base = "bash"
+    sub(/^.*\//, "", base)
+    if (base ~ /^(command|builtin|exec|env|nohup|xargs|sudo|doas|timeout|nice|ionice|setsid|stdbuf|time)$/) {
+      CP[f] = 1; MODE[f] = "wrap"; WRAPPER[f] = base; NPOS[f] = base == "timeout" ? 1 : 0; OSKIP[f] = 0
+    } else if (base == "eval" || base == "trap") MODE[f] = base
+    else if (base ~ /^(bash|sh|zsh|dash|ksh)$/) { MODE[f] = "shell"; OSKIP[f] = 0 }
+    else MODE[f] = ""
+  } else if (MODE[f] == "eval") {
+    if (WX[f] || r ~ /[$`]/) dyn_hit(WL[f], !WNC[f] && sh_caps(r))
+  } else if (MODE[f] == "trap") {
+    if (r !~ /^-./ && r != "--") { if (r != "-") job(dequote(r), WL[f]); MODE[f] = "" }
+  } else if (MODE[f] == "shell") {
+    if (OSKIP[f]) OSKIP[f] = 0
+    else if (r ~ /^-[A-Za-z]*c[A-Za-z]*$/) MODE[f] = "code"
+    else if (r == "-o" || r == "-O" || r == "+o") OSKIP[f] = 1
+    else if (r !~ /^[-+]/) MODE[f] = ""
+  } else if (MODE[f] == "code") {
+    if (r !~ /^-/) { job(dequote(r), WL[f]); MODE[f] = "" }
+  } else if (r ~ /^-(exec|execdir|ok|okdir)$/) CP[f] = 1
+  sh_reset(f)
+}
+# every "$" in the word names a capital-letter variable
+function sh_caps(r,   x) {
+  x = r; gsub(/\$\{?[A-Z_][A-Z0-9_]*/, "", x)
+  return x !~ /[$`]/
+}
+function sh_end() { sh_word(); CP[CF[fd]] = 1; MODE[CF[fd]] = ""; SKIPW[CF[fd]] = 0 }
+function sh_line(s,   i, n, c, t, two, f, j, cont, rest, word, dash, k, x, found) {
+  n = length(s); cont = 0
+  for (i = 1; i <= n; i++) {
+    c = substr(s, i, 1); two = substr(s, i, 2); t = FT[fd]; f = CF[fd]
+    if (t == "Q") { sh_add(c); if (c == "'") fd--; else if (c == "/") WSL[f] = 1; continue }
+    if (t == "E") { if (c == "\\") { sh_add(two); i++ } else { sh_add(c); if (c == "'") fd-- } continue }
+    if (c == "\\") {
+      if (i == n) { cont = 1; break }
+      sh_add(two); i++; continue
+    }
+    if (t == "D" || t == "V") {
+      if (c == "\"") { sh_add(c); if (t == "D") fd--; else sh_push("D") }
+      else if (c == "$") i = sh_dollar(s, i)
+      else if (c == "`") { sh_add("``"); WX[f] = 1; WNC[f] = 1; sh_push("B") }
+      else if (t == "V" && c == "}") { sh_add(c); fd-- }
+      else if (t == "V" && c == "'" && FT[fd - 1] != "D") { sh_add(c); sh_push("Q") }
+      else { sh_add(c); if (t == "D" && c == "/") WSL[f] = 1 }
+      continue
+    }
+    if (t == "M") {
+      if (c == "(") MD[fd]++
+      else if (c == ")") {
+        if (MD[fd]) MD[fd]--
+        else {
+          if (two == "))") i++
+          WON[f] = SVON[fd]; WR[f] = SVR[fd]; WX[f] = SVX[fd]; WNC[f] = SVN[fd]; WSL[f] = SVS[fd]; fd--
+        }
+      }
+      else if (c == "$") i = sh_dollar(s, i)
+      continue
+    }
+    if (t == "T" || t == "A") {
+      if (c == "\"") sh_push("D")
+      else if (c == "'") sh_push("Q")
+      else if (c == "$") i = sh_dollar(s, i)
+      else if (c == "`") sh_push("B")
+      else if (t == "T" && two == "]]" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t]/)) { fd--; sh_reset(CF[fd]); i++ }
+      else if (t == "A" && c == ")") fd--
+      else if (t == "A" && c == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t(]/)) break
+      continue
+    }
+    # code
+    if (c == " " || c == "\t") sh_word()
+    else if (c == "#" && !WON[f]) break
+    else if (c == "'") { sh_add(c); sh_push("Q") }
+    else if (c == "\"") { sh_add(c); sh_push("D") }
+    else if (c == "$") i = sh_dollar(s, i)
+    else if (c == "`") {
+      if (t == "B") { sh_word(); fd-- }
+      else { sh_add("``"); WX[f] = 1; WNC[f] = 1; sh_push("B") }
+    }
+    else if (c == ";" || c == "&" || c == "|") {
+      if (two == "&>") { sh_word(); i += substr(s, i + 2, 1) == ">" ? 2 : 1; SKIPW[f] = 1; continue }
+      sh_end()
+      if (t == "K" && (two == ";;" || two == ";&")) { KPAT[f] = 1; i++; if (substr(s, i + 1, 1) == "&") i++ }
+      else if (two == "&&" || two == "||" || two == "|&") i++
+    }
+    else if (c == "(") {
+      if (WON[f] && WR[f] ~ /=$/) { sh_add("()"); sh_push("A") }
+      else if (WON[f] && WR[f] ~ /[@?*+!]$/ && WR[f] !~ /^!$/) { sh_add(c); EG[f]++ }
+      else {
+        match(substr(s, i + 1), /^[ \t]*/)
+        if (substr(s, i + 1 + RLENGTH, 1) == ")") { sh_word(); CP[f] = 1; MODE[f] = ""; i += 1 + RLENGTH }
+        else if (two == "((" && (CP[f] || MODE[f] == "for")) { sh_word(); sh_push("M"); i++ }
+        else if (t == "K" && KPAT[f] && !WON[f]) continue
+        else { sh_word(); CP[f] = 0; sh_push("P") }
+      }
+    }
+    else if (c == ")") {
+      if (EG[f] > 0) { sh_add(c); EG[f]--; continue }
+      sh_word()
+      # the word may have closed a case with "esac"
+      t = FT[fd]; f = CF[fd]
+      if (t == "K" && KPAT[f]) { KPAT[f] = 0; CP[f] = 1; MODE[f] = "" }
+      else if (t == "S" || t == "P") fd--
+      else { CP[f] = 1; MODE[f] = "" }
+    }
+    else if (c == "<" || c == ">") {
+      if (WON[f] && WR[f] ~ /^[0-9]+$/) sh_reset(f); else sh_word()
+      if (substr(s, i + 1, 1) == "(") { sh_add("<()"); sh_push("P"); i++ }
+      else if (substr(s, i, 3) == "<<<") { SKIPW[f] = 1; i += 2 }
+      else if (two == "<<") {
+        i++
+        rest = substr(s, i + 1); dash = sub(/^-/, "", rest); k = length(rest); rest = ltrim(rest)
+        word = heredoc_word(rest)
+        if (word != "") {
+          found = 0
+          for (j = ln + 1; j <= n_lines && !found; j++) { x = L[j]; if (dash) sub(/^\t+/, "", x); found = x == word }
+          if (found) { nh++; here[nh] = word; hdash[nh] = dash }
+          SKIPW[f] = 1
+        }
+      }
+      else { if (two == ">>" || two == ">&" || two == "<&" || two == "<>" || two == ">|") i++; SKIPW[f] = 1 }
+    }
+    else {
+      match(substr(s, i), /^[A-Za-z0-9_.,:=+-]+/)
+      if (RLENGTH > 0) { sh_add(substr(s, i, RLENGTH)); i += RLENGTH - 1 }
+      else { sh_add(c); if (c == "/") WSL[f] = 1 }
+    }
+  }
+  t = FT[fd]; f = CF[fd]
+  if (sh_code(t)) {
+    sh_word(); t = FT[fd]; f = CF[fd]
+    if (!cont && MODE[f] !~ /^(case|casein|fname)$/ && !(t == "K" && KPAT[f])) { CP[f] = 1; MODE[f] = ""; SKIPW[f] = 0 }
+  } else if (t != "M" && t != "T" && t != "A") sh_add("\n")
+}
+function sh_start() { fd = 0; FT[0] = "C"; CF[0] = 0; sh_push("C"); split("", EG) }
+function dyn_sh(   i, s, pending, j, m, part, k, t) {
+  n_lines = n; nh = 0; pending = 1; njob = 0
+  sh_start()
+  for (i = 1; i <= n; i++) {
+    s = L[i]; ln = i
+    ms[i] = pending <= nh || index("DQEAMT", FT[fd]) > 0    # for spans: the line starts inside quotes or a heredoc
+    if (pending <= nh) { t = s; if (hdash[pending]) sub(/^\t+/, "", t); if (t == here[pending]) pending++; continue }
+    if (length(s) <= 1000) sh_line(s)
+  }
+  # the code carried by trap and -c, each read afresh; it may carry more
+  for (j = 1; j <= njob; j++) {
+    m = split(JOB[j], part, "\n"); n_lines = 0
+    sh_start()
+    for (k = 1; k <= m; k++) { ln = JLINE[j] + k - 1; if (length(part[k]) <= 1000) sh_line(part[k]) }
+  }
+}
+
+# --- Python and JS/TS: tokens of the code (strings as one ", comments dropped), then scopes, then calls ---
+# a line with strings as quote marks and comments as blanks; an f-string keeps what stands in its braces
+function masked(i,   s, r, x, m, k, a, b, part, pre) {
+  s = L[i]
+  if (length(s) > 1000 || com[i]) return ""
+  if (Q[i] == "") return s
+  m = split(Q[i], r, ";")
+  for (k = 1; k < m; k++) {
+    split(r[k], x, " "); a = x[1] + 0; b = x[2] + 0
+    if (b > length(s)) b = length(s)
+    if (b < a) continue
+    part = substr(s, a, b - a + 1)
+    if ((lang == "py" && substr(part, 1, 1) == "#") || (lang == "js" && (part ~ /^\/[\/*]/ || (BC[i] && a == 1))))
+      gsub(/./, " ", part)
+    else {
+      pre = substr(s, a > 2 ? a - 2 : 1, a > 2 ? 2 : a - 1)
+      if (lang == "py" && pre ~ /(^|[^A-Za-z0-9_])[rR]?[fF]$|[fF][rR]$/) {
+        part = fields(part)
+      } else gsub(/./, "\"", part)
+    }
+    s = substr(s, 1, a - 1) part substr(s, b + 1)
+  }
+  return s
+}
+# an f-string: quote marks, but each {field} stays, in its braces
+function fields(s,   i, c, d, out) {
+  for (i = 1; i <= length(s); i++) {
+    c = substr(s, i, 1)
+    if (c == "{") {
+      if (!d && substr(s, i + 1, 1) == "{") { out = out "\"\""; i++; continue }
+      if (d++) c = " "
+    } else if (c == "}" && d) { if (--d) c = " " }
+    else if (!d) c = "\""
+    out = out c
+  }
+  if (d) out = substr(out, 1, length(out) - 1) "}"
+  return out
+}
+function tokenize(   i, s, t, first, depth, st, k) {
+  nt = 0; depth = 0; split("", MT)
+  for (i = 1; i <= n; i++) {
+    s = masked(i); first = !ms[i]    # a line inside a string goes on with the statement
+    while (s != "") {
+      if (match(s, /^[ \t\f\v]+/)) { s = substr(s, RLENGTH + 1); continue }
+      t = substr(s, 1, 1)
+      if (index("()[]{},;", t)) RLENGTH = 1
+      else if (match(s, /^[A-Za-z_$\200-\377][A-Za-z0-9_$\200-\377]*/)) t = substr(s, 1, RLENGTH)
+      else if (match(s, /^[0-9][A-Za-z0-9_.]*/)) t = "0"
+      else if (match(s, /^"+/)) t = "\""
+      else if (match(s, /^(===|!==|\.\.\.|\?\?=|\|\|=|&&=|=>|\?\.|==|!=|<=|>=|:=|\+=|-=|\*=|\/=|%=|&=|\|=|\^=|\+\+|--|->|\*\*|&&|\|\||\?\?)/)) t = substr(s, 1, RLENGTH)
+      else { t = substr(s, 1, 1); RLENGTH = 1 }
+      s = substr(s, RLENGTH + 1)
+      T[++nt] = t; TL[nt] = i; TF[nt] = first; first = 0
+      if (t == "(" || t == "[" || t == "{") st[++depth] = nt
+      else if ((t == ")" || t == "]" || t == "}") && depth) {
+        # a closer closes its own kind; strays between are left unmatched
+        for (k = depth; k && T[st[k]] != (t == ")" ? "(" : t == "]" ? "[" : "{"); k--) {}
+        if (k) { MT[nt] = st[k]; MT[st[k]] = nt; depth = k - 1 }
+      }
+    }
+  }
+  T[0] = ""; T[nt + 1] = ""; T[nt + 2] = ""; TL[nt + 1] = n + 1; TL[0] = 0; TF[nt + 1] = 1
+}
+function idtok(t) { return t ~ /^[A-Za-z_$\200-\377]/ }
+# words that are reserved differ by language: "async" and "of" are names in JS, "new" and "default" in Python
+function keywords(   w, i, m) {
+  m = split("if else for while with return class yield await import in try finally", w, " ")
+  for (i = 1; i <= m; i++) KW["py", w[i]] = KW["js", w[i]] = 1
+  m = split("elif def lambda and or not is except raise assert from as del global nonlocal pass async", w, " ")
+  for (i = 1; i <= m; i++) KW["py", w[i]] = 1
+  m = split("switch catch function new typeof delete void case do throw super static const let var export default instanceof extends", w, " ")
+  for (i = 1; i <= m; i++) KW["js", w[i]] = 1
+}
+function name_tok(t) {
+  if (!(t in NAME)) NAME[t] = idtok(t)
+  return NAME[t] && !((lang, t) in KW)
+}
+function new_scope(parent, cls) { ++nsc; PAR[nsc] = parent; CLS[nsc] = cls; return nsc }
+function span_scope(a, b,   s, k) { s = new_scope(SC[a], 0); for (k = a; k <= b && k <= nt; k++) SC[k] = s; return s }
+function bound(name, s,   first) {
+  for (first = 1; ; first = 0) {
+    if (first || !CLS[s]) {
+      if ((s, name) in PARAM) return 1
+      if ((s, name) in DEF) return 0
+      if ((s, name) in SET) return 1
+    }
+    if (!s) return 0
+    s = PAR[s]
+  }
+}
+function declared(name, s) {    # a def or import is what the name stands for
+  for (;;) {
+    if ((s, name) in PARAM || (s, name) in SET) return 0
+    if ((s, name) in DEF) return 1
+    if (!s) return 0
+    s = PAR[s]
+  }
+}
+# the last token of the expression that starts at j
+function expr_end(j,   k) {
+  for (k = j; k <= nt; k++) {
+    if ((T[k] == "(" || T[k] == "[" || T[k] == "{") && (k in MT)) k = MT[k]
+    else if (T[k] == ")" || T[k] == "]" || T[k] == "}" || T[k] == "," || T[k] == ";") return k - 1
+    if (TF[k + 1] && T[k] !~ /^(=|=>|\+|-|\*|\/|&&|\|\||\?\?|\?|:|\.|\?\.|\(|\[|\{)$/ &&
+        T[k + 1] !~ /^(\+|-|\*|\/|&&|\|\||\?\?|\?|:|\.|\?\.)$/) return k
+  }
+  return nt
+}
+# the names a parameter list or a pattern binds, between the brackets at a and b
+function bind_list(a, b, s, pattern,   k, want, t) {
+  want = 1
+  for (k = a + 1; k < b; k++) {
+    t = T[k]
+    if (t == ",") want = 1
+    else if (want && (t == "{" || t == "[") && (k in MT)) { bind_list(k, MT[k], s, 1); k = MT[k]; want = 0 }
+    else if (want && t == "(" && lang == "py" && (k in MT)) { bind_list(k, MT[k], s, 1); k = MT[k]; want = 0 }
+    else if (want && idtok(t)) {
+      if (t ~ /^(public|private|protected|readonly|override)$/) continue
+      if (pattern && T[k + 1] == ":" && lang == "js") { k++; continue }    # { key: name }
+      PARAM[s, t] = 1; want = 0
+    }
+    else if (t == "=" || t == ":") {    # a default or a type: on to the next item
+      want = 0
+      for (k++; k < b && T[k] != ","; k++) if ((T[k] == "(" || T[k] == "[" || T[k] == "{") && (k in MT)) k = MT[k]
+      k--
+    }
+    else if ((t == "(" || t == "[" || t == "{") && (k in MT)) k = MT[k]
+  }
+}
+
+function py_scopes(   k, j, e, depth, t, cur, top_, ind, stk, sind, start, a, x, s) {
+  cur = 0; top_ = 0; depth = 0
+  for (k = 1; k <= nt; k++) {
+    t = T[k]
+    if (TF[k] && !depth && T[k - 1] != "\\") {
+      ind = indent_of(L[TL[k]])
+      while (top_ && ind <= sind[top_]) top_--
+      cur = top_ ? stk[top_] : 0; start = k
+      for (e = k + 1; e <= nt && !(TF[e] && T[e - 1] != "\\"); e++)
+        if ((T[e] == "(" || T[e] == "[" || T[e] == "{") && (e in MT)) e = MT[e]
+      a = t == "async" ? k + 1 : k
+      if (T[a] == "def" || T[a] == "class") {
+        DEF[cur, T[a + 1]] = 1
+        s = new_scope(cur, T[a] == "class"); stk[++top_] = s; sind[top_] = ind; cur = s
+        if (T[a] == "def" && T[a + 2] == "(" && ((a + 2) in MT)) bind_list(a + 2, MT[a + 2], s, 0)
+      }
+      if (t == "from" || t == "import") {
+        for (j = k + 1; j < e; j++) if (t == "import" || T[j] == "import") break
+        for (; j < e; j++) if (idtok(T[j]) && T[j] != "import" && T[j] != "as" && T[j - 1] != "." && T[j + 1] != "as")
+          DEF[cur, T[j]] = 1
+      } else py_targets(k, e, cur)
+    }
+    if (!(k in SC)) SC[k] = cur
+    # only brackets that pair up, so that a stray one cannot join the rest of the file into one line
+    if (k in MT) { if (t == "(" || t == "[" || t == "{") depth++; else depth-- }
+  }
+  for (k = 1; k <= nt; k++) {
+    t = T[k]
+    if (t == "for") {
+      for (j = k + 1; j <= nt && T[j] != "in" && T[j] != ":"; j++)
+        if (name_tok(T[j]) && T[j - 1] != "." && T[j + 1] !~ /^(\.|\[|\()$/) SET[SC[k], T[j]] = 1
+    } else if (t == "as" && name_tok(T[k + 1]) && !((SC[k], T[k + 1]) in DEF)) SET[SC[k], T[k + 1]] = 1
+    else if (t == ":=" && name_tok(T[k - 1])) SET[SC[k], T[k - 1]] = 1
+    else if (t == "lambda") {
+      for (j = k + 1; j <= nt && T[j] != ":"; j++) if ((T[j] == "(" || T[j] == "[" || T[j] == "{") && (j in MT)) j = MT[j]
+      for (e = j + 1; e <= nt && !(TF[e] && TL[e] > TL[j] + 3); e++) {
+        if ((T[e] == "(" || T[e] == "[" || T[e] == "{") && (e in MT)) e = MT[e]
+        else if (T[e] ~ /^(\)|\]|\}|,)$/) break
+      }
+      s = span_scope(k, e - 1); bind_list(k, j, s, 0)
+    }
+  }
+}
+# "a, b = v", "a = b = v", "x: T = v", also after "if c:" on one line
+function py_targets(k, e, s,   j, from, x, stop, lam) {
+  from = k
+  if (T[k] ~ /^(if|elif|else|while|try|finally|with|for|except|class|def|async)$/) {
+    for (j = k; j < e && T[j] != ":"; j++) if ((T[j] == "(" || T[j] == "[" || T[j] == "{") && (j in MT)) j = MT[j]
+    from = j + 1
+  }
+  if (T[from] == "type" && name_tok(T[from + 1])) from++    # "type X = ..." binds X
+  for (j = from; j < e; j++) {
+    if ((T[j] == "(" || T[j] == "[" || T[j] == "{") && (j in MT)) { j = MT[j]; continue }
+    if (T[j] == ";") from = j + 1
+    if (T[j] != "=") continue
+    lam = T[j + 1] == "lambda"; stop = 0
+    for (x = from; x < j; x++) {
+      # an index or an argument is read, not bound
+      if ((T[x] == "[" || T[x] == "(") && (x in MT) && x > from && (name_tok(T[x - 1]) || T[x - 1] == "]" || T[x - 1] == ")")) { x = MT[x]; continue }
+      if (T[x] == ":") stop = 1
+      if (stop || !name_tok(T[x]) || T[x - 1] == "." && x > from || T[x + 1] ~ /^(\.|\[|\()$/) continue
+      if (lam) DEF[s, T[x]] = 1; else SET[s, T[x]] = 1
+    }
+    from = j + 1
+  }
+}
+
+# what a JS value is: "def" for a function, class or require, else "set"
+function js_value(j, name,   c) {
+  if (T[j] == "function" || T[j] == "class" || T[j] == "async") return "def"
+  if (T[j] == "require" && T[j + 1] == "(" && ((j + 1) in MT)) {
+    # require("x").y is an import of y; kept under another name, or called, it is a value like any other
+    for (c = MT[j + 1] + 1; T[c] == "."; c += 2) if (T[c + 1] != name) return "set"
+    return T[c] == "(" ? "set" : "def"
+  }
+  if (T[j] == "await" && T[j + 1] == "import") return "def"
+  if (idtok(T[j]) && T[j + 1] == "=>") return "def"
+  if (T[j] == "(" && (j in MT)) { c = MT[j] + 1; if (T[c] == "=>" || (T[c] == ":" && (j in ARROW))) return "def" }
+  return "set"
+}
+function js_bind(name, s, kind) { if (kind == "def") DEF[s, name] = 1; else SET[s, name] = 1 }
+function pattern_names(a, b, s,   k, t) {
+  for (k = a + 1; k < b; k++) {
+    t = T[k]
+    if (t == "=") { for (k++; k < b && T[k] != ","; k++) if ((T[k] == "(" || T[k] == "[" || T[k] == "{") && (k in MT)) k = MT[k]; continue }
+    if (name_tok(t) && T[k + 1] != ":") SET[s, t] = 1
+  }
+}
+# the body of the function whose parameters open at k: its first token, or 0
+function js_body(k,   c, p, j, m) {
+  c = MT[k]; p = T[k - 1]
+  if (T[c + 1] == "=>") return c + 2
+  if (p ~ /^(if|for|while|switch|with|catch|return)$/) return 0
+  if (!(idtok(p) || p == "*" || p == "]" || p == ">" || p == "\"")) return 0
+  if (T[c + 1] == "{") return c + 1
+  if (T[c + 1] != ":") return 0
+  for (j = c + 2; j <= nt && j < c + 80; j++) {
+    if (T[j] == "=>") return j + 1
+    if (T[j] == "{") { if (T[j - 1] !~ /^(:|\||&|<|,)$/) return j; if (j in MT) j = MT[j] }
+    else if ((T[j] == "(" || T[j] == "[") && (j in MT)) j = MT[j]
+    else if (T[j] ~ /^(;|=|\)|\]|\})$/) return 0
+  }
+  return 0
+}
+function js_scopes(   k, t, j, b, e, s, c, q, kind, name, nb, brace, cls) {
+  for (k = 1; k <= nt; k++) SC[k] = 0
+  # functions first, outer before inner, so that each token ends in its innermost one
+  for (k = 1; k <= nt; k++) {
+    t = T[k]
+    if (t == "(" && (k in MT)) {
+      b = js_body(k)
+      if (!b) continue
+      if (T[b - 1] == "=>") ARROW[k] = 1
+      e = T[b] == "{" && (b in MT) ? MT[b] : expr_end(b)
+      s = span_scope(k, e); bind_list(k, MT[k], s, 0)
+    } else if (t == "=>" && idtok(T[k - 1]) && !(T[k - 2] == ":" && T[k - 3] == ")")) {    # not a return type
+      b = k + 1; e = T[b] == "{" && (b in MT) ? MT[b] : expr_end(b)
+      s = span_scope(k - 1, e); PARAM[s, T[k - 1]] = 1
+    }
+  }
+  nb = 0
+  for (k = 1; k <= nt; k++) {
+    t = T[k]; s = SC[k]
+    if (t == "{") { brace[++nb] = k }
+    else if (t == "}") { if (nb) nb-- }
+    else if (t == "function") {    # the name of a function written as a value is its own affair
+      j = T[k + 1] == "*" ? k + 2 : k + 1; c = T[k - 1] == "async" ? k - 1 : k
+      if (idtok(T[j]) && (TF[c] || T[c - 1] ~ /^(;|\{|\}|\)|export|default|declare|)$/)) DEF[SC[k], T[j]] = 1
+    }
+    else if ((t == "class" || t == "interface") && T[k - 1] != ".") {
+      if (idtok(T[k + 1])) DEF[s, T[k + 1]] = 1
+      for (j = k + 1; j <= nt && j < k + 30 && T[j] != "{"; j++) {}
+      cls[j] = 1
+    } else if (t == "catch" && T[k + 1] == "(" && ((k + 1) in MT)) bind_list(k + 1, MT[k + 1], s, 0)
+    else if (t == "import" && T[k + 1] != "(" && T[k + 1] != ".") {
+      for (j = k + 1; j <= nt && j < k + 200 && T[j] != "\"" && T[j] != ";"; j++) if (name_tok(T[j])) DEF[s, T[j]] = 1
+      k = j
+    } else if ((t == "const" || t == "let" || t == "var") && T[k - 1] != ".") {
+      for (j = k + 1; j <= nt; j++) {
+        name = T[j]; c = 0
+        if ((name == "{" || name == "[") && (j in MT)) { c = j; j = MT[j] }
+        else if (!idtok(name)) break
+        q = j + 1
+        if (T[q] == ":") for (q++; q <= nt && T[q] !~ /^(=|,|;|of|in)$/ && !(TF[q] && T[q - 1] !~ /^(:|\||&)$/); q++)
+          if ((T[q] == "(" || T[q] == "[" || T[q] == "{" || T[q] == "<") && (q in MT)) q = MT[q]
+        kind = "set"
+        if (T[q] == "=") { NOSET[q] = 1; kind = js_value(q + 1, name) }
+        if (c) { if (kind == "def" && T[q + 1] == "require") for (b = c; b < MT[c]; b++) { if (name_tok(T[b])) DEF[s, T[b]] = 1 } else pattern_names(c, MT[c], s) }
+        else js_bind(name, s, kind)
+        if (T[q] == "=") q = expr_end(q + 1) + 1
+        if (T[q] != ",") break
+        j = q
+      }
+    } else if ((t == "=" || t == "||=" || t == "??=" || t == "&&=") && !(k in NOSET)) {
+      if (nb && (brace[nb] in cls)) continue
+      if (name_tok(T[k - 1]) && T[k - 2] != "." && T[k - 2] != "?.") { if (js_value(k + 1, T[k - 1]) != "def") SET[s, T[k - 1]] = 1 }
+      else if ((T[k - 1] == "]" || T[k - 1] == "}") && ((k - 1) in MT)) {
+        c = MT[k - 1]
+        if (TF[c] || T[c - 1] ~ /^(\(|;|\{|\})$/) pattern_names(c, k - 1, s)
+      }
+    } else if ((t == "of" || t == "in") && T[k - 2] == "(" && T[k - 3] == "for" && name_tok(T[k - 1])) SET[s, T[k - 1]] = 1
+  }
+}
+
+# is the group that opens at m a function written in place?
+function iife(m,   j, e) {
+  e = MT[m]
+  # the brackets of a call hold arguments, not a function written in place
+  if (TL[m - 1] == TL[m] && (name_tok(T[m - 1]) || T[m - 1] == ")" || T[m - 1] == "]")) return 0
+  if (T[m + 1] ~ /^(function|async|lambda)$/) return 1
+  for (j = m + 1; j < e; j++) {
+    if (T[j] == "=>") return 1
+    if (T[j] == "(" && j == m + 1 && (T[j + 1] ~ /^(function|async|lambda)$/)) return 1
+    if ((T[j] == "(" || T[j] == "[" || T[j] == "{") && (j in MT)) j = MT[j]
+  }
+  return 0
+}
+# "(0, a.b)(" or "(0, a["b"])(", as compiled imports are written: the name is in the text, so only a bare one counts
+function interop(a, e,   j) {
+  if (a + 1 == e) return T[a] == "eval" || bound(T[a], SC[a])
+  for (j = a + 1; j < e; j++) {
+    if ((T[j] == "." || T[j] == "?.") && idtok(T[j + 1])) j++
+    else if (T[j] == "[" && T[j + 1] == "\"" && T[j + 2] == "]") j += 2
+    else return 1
+  }
+  return 0
+}
+# is the ")" at p the end of "new A.B(...)" or of "(new A(...))"?
+function made(p,   j) {
+  if (!(p in MT)) return 0
+  if (T[MT[p] + 1] == "new") return 1
+  for (j = MT[p] - 1; name_tok(T[j]); j -= 2) { if (T[j - 1] == "new") return 1; if (T[j - 1] != ".") break }
+  return 0
+}
+# does "x]" or "x)" end a value that was worked out at run time, so that "(" calls whatever it is?
+function computed(p,   m, b) {
+  if (!(p in MT)) return 0
+  m = MT[p]; b = T[m - 1]
+  if (T[p] == ")") {
+    if (b ~ /^(if|while|for|switch|catch|with)$/ || (b == "await" && T[m - 2] == "for")) return 0
+    if (T[m - 2] == "def" || T[m - 2] == "function" || b == "function") return 0
+    if (T[m + 1] == "0" && T[m + 2] == "," && lang == "js") return interop(m + 3, p)
+    return !iife(m)
+  }
+  if (m + 2 == p && T[m + 1] == "\"") return 0    # a literal key names what it calls
+  if (T[m - 2] == "def" || T[m - 2] == "class") return 0    # type parameters
+  if (name_tok(b)) return 1
+  return b == ")" || b == "]" || b == "}" || b == "\"" || b == "?." || b == "this" || b == "super"
+}
+function signature_tok(p, k,   c, q) {
+  if (!(k in MT)) return 0
+  c = MT[k]; q = T[p - 1]
+  if (T[c + 1] == "{" && TL[c + 1] == TL[c]) return 1
+  if (T[c + 1] != ":") return 0
+  return q ~ /^(\{|,|;|\}|\*|static|async|get|set|public|private|protected|readonly|override|abstract|export|declare)$/ ||
+         (TF[p] && q != "?" && q != ":")
+}
+function getattr_dyn(k,   j) {
+  if (TL[k + 1] > TL[k]) return 1
+  for (j = k + 1; j <= nt && T[j] != "," && T[j] != ")"; j++) if ((T[j] == "(" || T[j] == "[" || T[j] == "{") && (j in MT)) j = MT[j]
+  if (T[j] != ",") return 0
+  return !(T[j + 1] == "\"" && (T[j + 2] == "," || T[j + 2] == ")"))
+}
+# TS "name<T>(": the token before the type arguments, or p itself
+function before_generics(p,   j, d) {
+  for (j = p; j > 1 && j > p - 40 && TL[j] == TL[p]; j--) {
+    if (T[j] == ">") d++
+    else if (T[j] == "<") { if (!--d) return name_tok(T[j - 1]) || T[j - 1] == "]" ? j - 1 : p }
+    else if (!(idtok(T[j]) || T[j] ~ /^(,|\.|\[|\]|\||&|"|\{|\}|:|;|\?)$/)) return p
+  }
+  return p
+}
+function dyn_call(k,   p, t, q, o, hit) {
+  p = k - 1
+  if (T[p] == "?.") p--
+  if (lang == "js") {
+    if (T[p] == "!" && (T[p - 1] == ")" || T[p - 1] == "]" || name_tok(T[p - 1]))) p--
+    if (T[p] == ">") p = before_generics(p)
+  }
+  if (p < 1 || TL[p] != TL[k]) return
+  t = T[p]; q = T[p - 1]
+  if (t == ")" || t == "]") {
+    if (!computed(p)) return
+    if (lang == "js" && t == "]" && signature_tok(p, k)) {
+      o = T[MT[p] - 1]
+      if (!name_tok(o) && o != ")" && o != "]") return
+      if (TF[MT[p] - 1]) return
+    }
+    hit = 1
+  } else if (!name_tok(t)) return
+  else if (q == "." || q == "?.") {
+    o = p - 2
+    if (t != "call" && t != "apply") return
+    if (T[o] == ")" && made(o)) return
+    if (T[o] == ")" || T[o] == "]") hit = computed(o)
+    else hit = lang == "js" && name_tok(T[o]) && T[o - 1] != "." && T[o - 1] != "?." && bound(T[o], SC[o])
+  }
+  else if (q == "def" || q == "function" || q == "class" || (q == "*" && T[p - 2] == "function")) return
+  else if (lang == "js" && signature_tok(p, k)) return
+  else if (t == "getattr" && lang == "py") hit = getattr_dyn(k)
+  else if (t == "eval" || t == "exec") hit = !declared(t, SC[k])
+  else if (t == "Function" && lang == "js") hit = 1
+  else hit = bound(t, SC[k])
+  if (hit) dyn_hit(TL[k], 0)
+}
+function dyn_pj(   k) {
+  read_file()
+  split("", T); split("", TL); split("", TF); split("", SC); split("", PAR); split("", CLS); split("", DEF); split("", SET)
+  split("", PARAM); split("", NOSET); split("", ARROW); nsc = 0
+  tokenize()
+  if (lang == "py") py_scopes(); else js_scopes()
+  for (k = 2; k <= nt; k++) if (T[k] == "(") dyn_call(k)
+}
+
+function dyn_file(   i, any, re) {
+  split("", ms)
+  if (!(path in LANG)) return
+  lang = LANG[path]; split("", HIT); split("", NOCAPS)
+  # a file with none of these can hold no row
+  re = lang == "sh" ? "[$`]" : "[(]"
+  for (i = 1; i <= n && !any; i++) if (L[i] ~ re) any = 1
+  if (!any) return
+  if (lang == "sh") dyn_sh(); else dyn_pj()
+  any = 0
+  for (i in HIT) any = 1
+  if (!any) return
+  spans()
+  for (i = 1; i <= n; i++)
+    if (i in HIT) print "dyn\t" path "\t" i "\t" enclosing(i) "\t" cut(show(L[i]), 100) "\t" (i in NOCAPS ? 0 : 1)
+}
+
 BEGIN {
-  FS = "\t"; W = ENVIRON["W"]
+  FS = "\t"; W = ENVIRON["W"]; DYN = ENVIRON["DYN"]
+  if (DYN) keywords()
   # Bash builtins, then POSIX utilities and coreutils
   m = split("alias bg bind break builtin caller cd command compgen complete compopt continue declare dirs disown echo " \
     "enable eval exec exit export false fc fg getopts hash help history jobs kill let local logout mapfile popd printf " \
@@ -683,6 +1400,7 @@ FILENAME == ARGV[1] {
   if (k !~ /^[A-Za-z0-9_]+$/) ODD[lg, k] = 1
   next
 }
-FNR == 1 { if (path != "") links_file(); path = FILENAME; n = 0; split("", L); sub(/^\357\273\277/, "") }
+function one_file() { if (DYN) dyn_file(); else if (W != "") links_file() }
+FNR == 1 { if (path != "") one_file(); path = FILENAME; n = 0; split("", L); sub(/^\357\273\277/, "") }
 { sub(/\r$/, ""); L[++n] = $0 }
-END { if (path != "" && W != "") links_file() }
+END { if (path != "") one_file() }

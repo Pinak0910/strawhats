@@ -708,3 +708,409 @@ test_links_quoted_one_liner() {
   printf "say() { :; }\nawk '\nfunction f(x) { return x }\n{ say }\n' x\n" > a.sh
   links say 'caller^maybe^./a.sh^4^(top level)^{ say }' ./a.sh
 }
+
+# ---------- DYN=1: calls through a run-time value ----------
+dyn_out() {
+  local a="$1"; shift
+  LC_ALL=C awk -f "$REPO/lib/scan.awk" "$@" | awk -F'\t' '$2 == 0 { go[$1] = ($3 == "go") } !go[$1]' > "$TMP/links.defs"
+  LC_ALL=C DYN=1 W= $a -f "$REPO/lib/links.awk" "$TMP/links.defs" "$@" 2>"$TMP/links.err"
+  [[ $? == 0 && ! -s "$TMP/links.err" ]]
+}
+# dyn <places> <path...>: every awk present must list exactly these "path:line" places, space separated
+dyn() {
+  local expect="$1" got a; shift
+  for a in awk mawk gawk "busybox awk"; do
+    command -v "${a%% *}" >/dev/null || continue
+    got="$(dyn_out "$a" "$@")" || fail "$a: $(cat "$TMP/links.err")"
+    got="$(printf '%s\n' "$got" | awk -F'\t' 'NF { print substr($2, 3) ":" $3 }' | tr '\n' ' ')"
+    [[ "${got% }" == "$expect" ]] || fail "$a: wanted: $expect"$'\n'"   got: ${got% }"
+  done
+}
+# every line that ends in the mark "#Y" or "//Y" is listed, and no other
+marked() {
+  local f="$1" want
+  want="$(grep -nE '(#|//)Y$' "$f" | cut -d: -f1 | sed "s|^|$f:|" | tr '\n' ' ')"
+  [[ -n "$want" ]] || fail "no marks in $f"
+  dyn "${want% }" "./$f"
+}
+
+test_links_dyn_sh_forms() {
+  links_dir
+  cat > a.sh <<'SH'
+run() {
+  "$@" #Y
+  $1 arg #Y
+  ${CMD[@]} x #Y
+  "cmd_$x" #Y
+  "cmd_${1//-/_}" #Y
+  `pick` x #Y
+  $(pick) x #Y
+  true && "$a" #Y
+  true || $b #Y
+  true | "$c" #Y
+  ( "$t" ) >"$TMP/out.$t" 2>&1 #Y
+  { "$d"; } #Y
+  if ! "$e"; then :; fi #Y
+  while $f; do :; done #Y
+  time -p "$g" #Y
+  A=b C="$d" "$h" #Y
+  out="$(cd x && "$i" y)" #Y
+  diff <("$j") x #Y
+  command "$k" #Y
+  builtin "$k" #Y
+  exec "$l" #Y
+  exec -a name "$l" #Y
+  env -u V A=b "$m" #Y
+  nohup "$n" & #Y
+  xargs -0 -n 1 "$o" #Y
+  sudo -u "$user" "$p" #Y
+  timeout -s KILL "$secs" "$q" x #Y
+  nice -n 5 "$r" #Y
+  nice -10 "$r" #Y
+  timeout 5 "$q" x #Y
+  timeout 1.5s "$q" #Y
+  command -p "$k" #Y
+  env -i PATH=/x "$m" #Y
+  stdbuf -oL "$m" #Y
+  setsid "$m" #Y
+  ionice -c 3 "$m" #Y
+  doas "$p" #Y
+  [ -x "$bin" ] && "$bin" #Y
+  LC_ALL=C "$a" #Y
+  ${arr[i]} args #Y
+  sub() ( "$x" ) #Y
+  function g { "$x"; } #Y
+  while read -r w; do "$w"; done #Y
+  find . -exec "$s" {} + #Y
+  trap "$on_exit" EXIT #Y
+  trap '"$cleanup" now' INT #Y
+  bash -c '"$0" x' _ #Y
+  sh -ec "\$v go" #Y
+  eval "set -- $args" #Y
+  eval '$w' #Y
+  >log "$y" #Y
+  2>/dev/null "$y" #Y
+  out="$(
+    "$1" 2>/dev/null #Y
+  )"
+}
+pick_case() {
+  case $1 in
+    start) "$handler" ;; #Y
+    stop|"$x") : ;;
+    *)
+      "$fallback" ;; #Y
+  esac
+}
+long() {
+  trap '
+    rm -f x
+    "$hook" #Y
+  ' EXIT
+}
+SH
+  marked a.sh
+}
+
+test_links_dyn_sh_look_alikes() {
+  links_dir
+  cat > a.sh <<'SH'
+#!/usr/bin/env bash
+x=$y
+x="$y" z=${y:-$w}
+[[ $a && $b ]]
+[[ -n $a ]] || :
+(( $# == 1 )) || die x
+(( n = $a + $b ))
+x=$((a + $b))
+m[${a[0]}]=1
+: $((x))
+"$DIR/run" x
+"${DIR}/run"
+$HOME/bin/tool
+echo "$x" $y "${z[@]}"
+printf '%s\n' $a \
+  "$b" \
+  $c
+for i in $list "$@"; do :; done
+arr=(
+  $a "$b"
+)
+local -a more=("$@")
+case $x in
+  $pat) : ;;
+  "$other"|b) : ;;
+esac
+cmd > "$out" 2>>"$log" <"$in"
+command -v "$tool" >/dev/null
+# "$comment"
+echo '$quoted' "a; $b"
+echo "
+$inside
+"
+cat <<EOF
+$heredoc
+"$also"
+EOF
+timeout "$secs" sleep 1
+sudo -u "$user" true
+source "$lib"
+. "$lib"
+bash "$script" "$@"
+trap 'rm -f "$tmp"' EXIT
+trap - INT
+if [ "$a" = b ]; then :; fi
+SH
+  dyn "" ./a.sh
+}
+
+test_links_dyn_py_forms() {
+  links_dir
+  cat > a.py <<'PY'
+TABLE = {}
+hook = TABLE.get("x")
+
+def run(cb, H, k, *rest, key=None, **kw):
+    cb() #Y
+    H.get(k)(1) #Y
+    H[k](1) #Y
+    H["a"][0]() #Y
+    make(k)(1) #Y
+    getattr(H, k) #Y
+    getattr( #Y
+        H, "a")
+    eval(k) #Y
+    exec(k) #Y
+    key() #Y
+    kw[k].apply(1) #Y
+    local = H
+    local(2) #Y
+    a, (b, c) = H
+    b() #Y
+    for fn in rest:
+        fn() #Y
+    with open(k) as handle:
+        handle() #Y
+    try:
+        pass
+    except Exception as err:
+        err() #Y
+    if (got := H):
+        got() #Y
+    hook() #Y
+    [f(1) for f in rest] #Y
+    sorted(rest, key=lambda g: g()) #Y
+    x = f"{H[k](1)} {cb()}" #Y
+
+def multi(
+    first,
+    then: int = 0,
+):
+    """
+a docstring at column 0
+    """
+    msg = f"{first} has no members; specify `names=()` or (not"
+    return then(first) #Y
+
+def outer(step):
+    def inner():
+        step() #Y
+    class K:
+        def go(self, cls):
+            cls() #Y
+    return inner
+
+type Alias = int
+PY
+  marked a.py
+}
+
+test_links_dyn_py_look_alikes() {
+  links_dir
+  cat > a.py <<'PY'
+import os
+from x import helper, other as renamed
+later = None
+alias = lambda: 1
+
+def later():
+    pass
+
+class Base[T](object):
+    handler = None
+
+    @wraps(os)
+    def go(self, value: int) -> None:
+        self.on_done()
+        self.go(value)
+        helper()
+        renamed()
+        later()
+        alias()
+        print(type(value))
+        handler()
+        a["run"](1)
+        a['x']["y"]()
+        getattr(self, "go")
+        os.path.join(value)
+        (lambda: 1)()
+        d[value] = 1
+        text = "cb() H[k]() getattr(a, b)"
+        # value() H[k]()
+        call = f"{os.sep}{os.sep}"
+
+def over[F: int](method):
+    return Base()
+
+def uses():
+    value()
+    method()
+type T = int
+def typed(x):
+    return type(x)
+PY
+  dyn "" ./a.py
+}
+
+test_links_dyn_js_forms() {
+  links_dir
+  cat > a.ts <<'JS'
+const hook = table.pick;
+const $find = require("./find").find;
+export function run(cb, t, k, { onPick, items: list }, ...rest) {
+  cb(); //Y
+  t[k](1); //Y
+  t[k]?.(2); //Y
+  t[k]!(3); //Y
+  t.get(k)(4); //Y
+  make(k)(5); //Y
+  t[0].call(this); //Y
+  make(k).apply(null, rest); //Y
+  cb.call(this); //Y
+  onPick?.(1); //Y
+  list(); //Y
+  new Function("a"); //Y
+  eval(k); //Y
+  hook(); //Y
+  $find(k); //Y
+  const next = rest.shift();
+  next(); //Y
+  for (const fn of rest) fn(); //Y
+  try { } catch (err) { err(); } //Y
+  return `a ${cb(1)} b ${t[k]()}`; //Y
+}
+items.forEach((fn) => fn()); //Y
+items.forEach(fn => fn()); //Y
+const obj = {
+  end: callback => {
+    callback && callback(); //Y
+  },
+  write(chunk, encoding, done) {
+    done(); //Y
+  },
+};
+export const h = async ({
+  onSave,
+  retries = 3,
+}: Props): Promise<void> => {
+  await onSave(); //Y
+};
+class Q {
+  async go(step: (x: number) => void, of: any, async: any) {
+    step(1); //Y
+    of(); //Y
+    async.apply(this, []); //Y
+    createTester(bool => !bool, res => !res)(of); //Y
+  }
+}
+const Ctor = opts.ctor;
+new Ctor(); //Y
+a[i]<string>(x); //Y
+(this.a || b)(x); //Y
+let later;
+later(); //Y
+JS
+  marked a.ts
+}
+
+test_links_dyn_js_look_alikes() {
+  links_dir
+  cat > a.tsx <<'JS'
+import React, { useState } from "react";
+const path = require("path");
+const { join, sep: s } = require("path");
+const parse = require("path").parse;
+const make = () => 1, other = function () {};
+function declared(a: string): void {}
+class Widget { render(props) { return null; } }
+declared("x"); make(); other(); join(); s(); useState(0); parse("a");
+a["run"](1); a["x"]['y']();
+props.onClose?.(v);
+this.props.onChange(v);
+obj.method.call(obj);
+new Widget().render.apply(null);
+new Plugin(options).apply(compiler);
+(function () {})();
+(function named() {}).call(this);
+(() => 1)();
+(async () => { await path.join(); })();
+(0, _util.default)(1);
+(0, _util["default"])(1);
+if (a) (b || c).d = 1;
+// cb() t[k]()
+/* cb() */ const str = "cb() t[k]()";
+const re = /t[k]\(/;
+interface S { put(a): void; [key: string]: (x: T) => void }
+class K { [Symbol.iterator](): void {} [name](a) {} }
+const value = function inner() { return inner; };
+inner();
+const el = <a href="#">Don't (stop)</a>;
+JS
+  dyn "" ./a.tsx
+}
+
+# the row itself: fields, caps, the enclosing name; long lines and comments give nothing
+test_links_dyn_rows() {
+  links_dir
+  printf 'go() {\n\t"$CMD"\n  "$cmd"\n}\n"${A[@]}"; "$b"\n"$HOME_X" x\n' > a.sh
+  local got; got="$(dyn_out awk ./a.sh)" || fail "$(cat "$TMP/links.err")"
+  [[ "$got" == $'dyn\t./a.sh\t2\tgo\t"$CMD"\t1\ndyn\t./a.sh\t3\tgo\t"$cmd"\t0\ndyn\t./a.sh\t5\t(top level)\t"${A[@]}"; "$b"\t0\ndyn\t./a.sh\t6\t(top level)\t"$HOME_X" x\t1' ]] || fail "$got"
+  { printf '"$x" '; printf '%01100d\n' 0; echo '# "$y"'; } > b.sh
+  dyn "" ./b.sh
+  got="$(links_out awk go ./a.sh)" || fail "$(cat "$TMP/links.err")"
+  [[ "$got" != *dyn* ]] || fail "$got"
+}
+
+# a quoted bracket in a case pattern does not turn the pattern into a call
+test_links_holder_case_quoted_bracket() {
+  links_dir
+  printf 'start() { :; }\ncase $1 in\n  start | "(") : ;;\n  \\( | start | x) : ;;\nesac\n' > a.sh
+  links start '
+caller^maybe^./a.sh^3^(top level)^start | "(") : ;;
+caller^maybe^./a.sh^4^(top level)^\( | start | x) : ;;' ./a.sh
+}
+
+# a name local to one callback is not the one a sibling callback calls
+test_links_holder_sibling_callback() {
+  links_dir
+  printf 'function suite() {\n  it("a", () => {\n    const go = () => 1\n    go()\n  })\n  it("b", () => {\n    go()\n  })\n}\n' > a.js
+  links go '
+caller^sure^./a.js^4^suite^go()
+caller^maybe^./a.js^7^suite^go()' ./a.js
+}
+
+# an IIFE and a describe() callback hold their own names, so plain calls inside them are sure
+test_links_holder_anonymous() {
+  links_dir
+  local got
+  printf '(function () {\n  function a1() {}\n  a1()\n})()\na1()\n' > a.js
+  got="$(links_out awk a1 ./a.js)" || fail "$(cat "$TMP/links.err")"
+  [[ "$got" == $'caller\tmaybe\t./a.js\t5\t'*$'\ncaller\tsure\t./a.js\t3\t'* ]] || fail "$got"
+  printf 'describe("x", () => {\n  const b1 = () => 1\n  it("y", () => {\n    b1()\n  })\n})\n' > b.js
+  got="$(links_out awk b1 ./b.js)" || fail "$(cat "$TMP/links.err")"
+  [[ "$got" == $'caller\tsure\t./b.js\t4\t'* ]] || fail "$got"
+  # a method of an object is not a plain name outside it
+  printf 'function outer() {\n  const o = {\n    c1: 1,\n    save: function c1() {},\n  }\n  c1()\n}\n' > c.js
+  got="$(links_out awk c1 ./c.js)" || fail "$(cat "$TMP/links.err")"
+  [[ "$got" != *$'caller\tsure'* ]] || fail "$got"
+}
