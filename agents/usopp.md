@@ -59,6 +59,7 @@ With a concrete scenario or a failing test, never with "it feels risky". If no s
 
 ## Hand-off contract
 Reply to Luffy in at most 10 lines, then file paths: what was built, edge cases covered, commits, files changed, and the test and lint commands with pass/fail. Longer detail goes in a file; point to it.
+Before the hand-off: `strawhats map note usopp` (CREW.md, code map).
 
 ## Journal
 First run `strawhats brief usopp` (or the exact form Luffy gives): charter rules, plan, messages and newest lessons in one read. Don't also open those files; open one only for something the brief says it left out and your job needs. If `brief` fails, run `strawhats lessons usopp` and read `$(strawhats path)/CREW.md`, the project's `.strawhats/lessons.md` and PLAN.md instead.

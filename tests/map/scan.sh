@@ -140,6 +140,8 @@ test_scan_hard_input() {
   printf 'def a():\r\nclass B:\r\n' > 'x=1 \t.py'
   printf 'ok() {\nbig() { echo %s; }\nlast() {' "$long" > b.sh
   printf 'f() {\n\000\001\377() {\n' > bin.sh
+  printf 'function crlf\r\n' > crlf.sh
+  scans "$(want ./crlf.sh '0 sh' '1 crlf')" ./crlf.sh
   scans "$(want './x=1 \t.py' '0 py' '1 a' '2 class B'; want ./b.sh '0 sh' '1 ok' '3 last'; want ./bin.sh '0 sh' '1 f'
     want "$PWD/b.sh" '0 sh' '1 ok' '3 last')" './x=1 \t.py' ./b.sh ./bin.sh "$PWD/b.sh"
 }

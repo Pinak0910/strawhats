@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.0
+- Added: `strawhats map`, the crew's code memory. `map <file>` prints a file's functions with line numbers and a crewmate's note; `map` and `map find <word>` search the notes; `map note <member>` saves them. Re-run `install.sh` after updating, or the old agents and skills stay cached.
+- Changed: members look at the map before reading a large file, and update notes before handing over.
+
 ## 0.9.0
 - Added: `strawhats brief <member> [--full]` prints the charter rules, plan, messages, decisions and newest lessons a member needs in one read, instead of five files. Re-run `install.sh` after updating, or the old agents and skills stay cached.
 - Added: Rayleigh, the mentor. He questions an idea in the `/strawhats` chat, writes `LEARN.md` after a voyage and answers `/strawhats rayleigh <question>`.

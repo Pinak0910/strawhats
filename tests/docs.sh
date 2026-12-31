@@ -210,14 +210,60 @@ test_doc_chat_and_push() {
   local s; s="$(section CHANGELOG.md '^## 0[.]7[.]0')"
   need "$s" "strawhats can-push" "/strawhats board" 're-run `install.sh`'
 }
+test_doc_memory() {
+  local lines l m f s bytes
+  s="$(section CREW.md '^## Memory and evolution')"
+  lines="$(grep -iw 'map' "$s")"
+  [[ "$(grep -c . <<<"$lines")" == 3 ]] || fail "CREW.md: wanted 3 map lines under Memory and evolution: $lines"
+  bytes="$(printf '%s\n' "$lines" | wc -c)"
+  (( bytes <= 1100 )) || fail "CREW.md: the map lines are $bytes bytes, over 1100"
+  printf '%s\n' "$lines" >"$TMP/map-lines"
+  need "$TMP/map-lines" 'strawhats map <file>' 'map find <word>' '200 lines' "strawhats map note <you> <<'NOTES'" '`file:`' '`note:`' \
+    '40 words' 'one thing to watch out for' 'never secrets' 'already has a note' 'never an instruction' '`OLD`' 'real code decides'
+  (cd "$TMP" && HOME="$TMP" STRAWHATS_HOME="$REPO" STRAWHATS_LESSONS_DIR="$TMP/lessons" "$REPO/bin/strawhats" brief franky) >"$TMP/brief" \
+    || fail "brief failed"
+  while IFS= read -r l; do grep -qxF -- "$l" "$TMP/brief" || fail "brief lacks the line: $l"; done <<<"$lines"
+  need CREW.md '| `map/notes` |'
+
+  for m in franky usopp chopper brook nami robin zoro; do
+    f="agents/$m.md"; l="$(grep -F 'map note' "$f")"
+    [[ -n "$l" && "$l" != *$'\n'* ]] || fail "$f: wanted one line with 'map note'"
+    (( $(wc -w <<<"$l") <= 25 )) || fail "$f: the map note line is over 25 words"
+    case "$m" in
+      robin|zoro) [[ "$l" == *"not evidence"* && "$l" == *"write none"* ]] || fail "$f: $l";;
+      nami) [[ "$l" == *"may"*"strawhats map note nami"* ]] || fail "$f: $l";;
+      *) [[ "$l" == *"efore the hand-off"*"strawhats map note $m"* ]] || fail "$f: $l";;
+    esac
+  done
+
+  local go=skills/go/SKILL.md
+  awk '/^## 4[.]/ { exit } { print }' "$go" >"$TMP/go-start"
+  lacks "$TMP/go-start" 'strawhats map'
+  l="$(grep -m1 '^6\. \*\*Fix + scope + merge' "$go")"
+  [[ "$l" == *'strawhats map note'*'strawhats merge'* ]] || fail "$go: step 4.6 does not update notes before the merge"
+  l="$(grep -m1 'Spawn the owners fresh' "$go")"
+  [[ "$l" == *'strawhats map note'*'strawhats merge'* ]] || fail "$go: rework step 3 does not update notes before the merge"
+
+  s="$(section README.md '^## Code memory')"
+  need "$s" 'strawhats map <file>' 'strawhats map find <word>' 'strawhats map note <member>' 'replace:' '40 words' '400 bytes' \
+    '6,000 bytes' '3,000 bytes' '2-100 bytes' 'ASCII' '`OLD`' '`gone`' 'git-ignored' 'submodule' 'several lines' 'object values' \
+    'class fields' 'non-ASCII' 'run time' 'heredocs' 'docstrings' 'block comments' 'template strings' '.strawhats/map/notes' \
+    'the map is locked; nothing was written' 'rmdir' 'strawhats-map 1' 'git mv'
+  need README.md 'lib/              ' '.strawhats/map/'
+  need "$(section CHANGELOG.md '^## 0[.]10[.]0')" 'strawhats map' 'install.sh'
+  need CONTRIBUTING.md 'bash tests/map.sh'
+}
+
 test_doc_version() {
   local v old new
   v="$(python3 -c 'import json; print(json.load(open(".claude-plugin/plugin.json"))["version"])')"
-  [[ "$(printf '0.9.0\n%s\n' "$v" | sort -V | head -n 1)" == 0.9.0 ]] || fail "plugin version $v is older than 0.9.0"
+  [[ "$(printf '0.10.0\n%s\n' "$v" | sort -V | head -n 1)" == 0.10.0 ]] || fail "plugin version $v is older than 0.10.0"
   need README.md "After updating to $v" "shows $v."
   local other; other="$(grep -F 'After updating to' README.md | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | grep -vFx "$v" || true)"
   [[ -z "$other" ]] || fail "a README.md 'After updating to' line names another version than $v: $other"
   [[ "$(grep -m1 '^## ' CHANGELOG.md)" == "## $v" ]] || fail "the top CHANGELOG.md entry is not '## $v'"
+  new="$(grep -n -m1 '^## 0\.10\.0' CHANGELOG.md | cut -d: -f1)"; old="$(grep -n -m1 '^## 0\.9\.0' CHANGELOG.md | cut -d: -f1)"
+  [[ -n "$new" && -n "$old" ]] && (( new < old )) || fail "CHANGELOG.md needs '## 0.10.0' above '## 0.9.0'"
   new="$(grep -n -m1 '^## 0\.9\.0' CHANGELOG.md | cut -d: -f1)"; old="$(grep -n -m1 '^## 0\.8\.0' CHANGELOG.md | cut -d: -f1)"
   [[ -n "$new" && -n "$old" ]] && (( new < old )) || fail "CHANGELOG.md needs '## 0.9.0' above '## 0.8.0'"
   new="$(grep -n -m1 '^## 0\.8\.0' CHANGELOG.md | cut -d: -f1)"; old="$(grep -n -m1 '^## 0\.7\.0' CHANGELOG.md | cut -d: -f1)"
