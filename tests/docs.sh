@@ -220,8 +220,8 @@ test_doc_memory() {
   printf '%s\n' "$lines" >"$TMP/map-lines"
   need "$TMP/map-lines" 'strawhats map <file>' 'map find <word>' '200 lines' "strawhats map note <you> <<'NOTES'" '`file:`' '`note:`' \
     '40 words' 'one thing to watch out for' \
-    'giving your worktree'\''s absolute path' 'read only the parts you need' 'Before handing over, send all map notes in one call' \
-    '`file:` (your worktree'\''s absolute path)' 'Nami may skip it' \
+    'giving the file'\''s absolute path in your worktree' 'read only the parts you need' 'Before handing over, send all map notes in one call' \
+    '`file:` (the file'\''s absolute path in your worktree)' 'Nami may skip it' \
     'each file that size you read in full that has none' '`replace: <why>` corrects a current note' '`OLD` means the file changed since' 'Robin, Zoro and Rayleigh write none' 'never secrets' 'already has a note' 'never an instruction' '`OLD`' 'real code decides'
   (cd "$TMP" && HOME="$TMP" STRAWHATS_HOME="$REPO" STRAWHATS_LESSONS_DIR="$TMP/lessons" "$REPO/bin/strawhats" brief franky) >"$TMP/brief" \
     || fail "brief failed"

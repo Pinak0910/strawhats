@@ -59,12 +59,18 @@ map_ctx() {
 
 # map_linked_or_tracked: why this map cannot be trusted or written: it leads elsewhere, or came with the repository
 map_linked_or_tracked() {
-  local p tracked
+  local p tracked what
   for p in "$MAP_MAIN/.strawhats" "$MAP_DIR" "$NOTES"; do
     [[ ! -L "$p" ]] || { echo "$p is a symlink: remove it"; return 0; }
   done
-  tracked="$(git -C "$MAP_MAIN" ls-files -- .strawhats/map 2>/dev/null)" || tracked=unknown
-  [[ -z "$tracked" ]] || echo "git tracks .strawhats/map in $MAP_MAIN, so its notes may have come with the repository"
+  # a submodule is one entry, .strawhats itself: nothing under it is listed
+  tracked="$(git -C "$MAP_MAIN" ls-files -- .strawhats 2>/dev/null)" || tracked=unknown
+  if [[ "$tracked" == .strawhats ]]; then what=".strawhats itself"; p=.strawhats
+  else
+    tracked="$(git -C "$MAP_MAIN" ls-files -- .strawhats/map 2>/dev/null)" || tracked=unknown
+    what=.strawhats/map; p=.strawhats/map
+  fi
+  [[ -z "$tracked" ]] || echo "git tracks $what in $MAP_MAIN, so its notes may have come with the repository (only if the notes are yours, run: git -C '$MAP_MAIN' rm -r --cached $p)"
 }
 
 # map_format: reads the notes file, once, into SNAP, and sets MAP_BAD to why it cannot be used (empty when it can,
