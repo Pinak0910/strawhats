@@ -39,6 +39,32 @@ test_file_answer() {
   [[ ! -e "$R/.strawhats/map/lock" ]] || fail "lock left"
 }
 
+# names the command uses inside, exported by the caller (SNAP is set by snap apps): the notes and other long text
+# must not reach a child's environment, where one string over 128 KB makes every program fail to start
+test_big_map_exported_names() {
+  new_repo
+  local long i h name v names=(SNAP MAP_SNAP TOP NOTES CTL C1 ERR CLEAN LIMIT MAP_BAD MAP_DIR list hashes out hit scan found names notes cur line ignored text word)
+  long="$(printf 'd%.0s' $(seq 1 180))"
+  h="$(printf 'f_one() { :; }\n' | git hash-object --stdin)"
+  { echo "strawhats-map 1"; for i in $(seq 1 800); do
+      printf '1\t%s\trobin\t%s%s.sh\tkiwi %s %s\t-\n' "$h" "$long" "$i" "$i" "$long"; done; } > big.notes
+  for i in $(seq 1 800); do printf 'f_one() { :; }\n' > "$long$i.sh"; done
+  mkdir -p "$SD/map"; mv big.notes "$(notes_file)"
+  (( $(wc -c < "$(notes_file)") > 200000 )) || fail "notes too small"
+  for i in $(seq 1 6000); do printf 'kiwi_function_number_%s() { :; }\n' "$i"; done > big.sh
+  for v in "${names[@]}"; do export "$v=/snap/code/1"; done
+  run_big() {
+    m; assert_rc 0; assert_has "map: "; assert_lacks "too long"
+    m big.sh; assert_rc 0; assert_has "functions (sh, 6000)"
+    m find kiwi; assert_rc 0; assert_has "big.sh:1 kiwi_function"; assert_has "note ("; assert_lacks "too long"
+  }
+  run_big
+  printf 'x() { :; }\n' > x.sh; noted x.sh plum; m x.sh; assert_has "note (current"
+  # a caller's allexport would export every variable again
+  export SHELLOPTS; set -a
+  run_big
+  printf 'y() { :; }\n' > y.sh; noted y.sh fig
+}
 test_old_edit()   { new_repo; put a.sh; noted a.sh "kiwi"; shows current a.sh kiwi; echo '# x' >> a.sh; shows OLD a.sh kiwi; }
 test_old_delete() {
   new_repo; put a.sh; noted a.sh "kiwi"; rm a.sh
@@ -117,8 +143,19 @@ plant() {
 test_refused_tracked_map() {
   new_repo; put a.sh; plant .strawhats/map; git add -f .strawhats/map/notes; git commit -qm shipped; cp "$(notes_file)" before
   refused "git tracks"; cmp -s before "$(notes_file)" || fail "a shipped map was written to"
-  assert_has "only if the notes are yours"; assert_has "git -C '$R' rm -r --cached .strawhats/map"
+  assert_has "came with the repository: ask the user"; assert_lacks "rm -r"
   git -C "$R" rm -q -r --cached .strawhats/map; m a.sh; assert_has planted
+}
+# a disk that ignores case reads .Strawhats/map as .strawhats/map; a tracked plan is not a tracked map
+test_refused_tracked_map_any_case() {
+  local d
+  for d in .Strawhats/map .strawhats/Map .STRAWHATS/MAP; do
+    new_repo; put a.sh; plant "$d"; git add -f "$d/notes"; git commit -qm shipped
+    refused "git tracks"
+    GIT_LITERAL_PATHSPECS=1 run "$SH" map; assert_has "git tracks"; assert_lacks planted
+  done
+  new_repo; put a.sh; mkdir .strawhats; echo plan > .strawhats/PLAN.md; git add -f .strawhats/PLAN.md; git commit -qm plan
+  noted a.sh kiwi; shows current a.sh kiwi
 }
 test_refused_submodule_map() {
   new_repo; put a.sh; local lib; lib="$(mktemp -d "$TMP/lib.XXXXXX")"; git init -q -b main "$lib"; plant "$lib/map"
@@ -126,7 +163,7 @@ test_refused_submodule_map() {
   git -c protocol.file.allow=always submodule --quiet add "$lib" .strawhats >/dev/null 2>&1 || fail "submodule add"
   git commit -qm sub; cp "$(notes_file)" before
   refused "git tracks .strawhats itself"; cmp -s before "$(notes_file)" || fail "a shipped map was written to"
-  assert_has "only if the notes are yours"; assert_has "git -C '$R' rm -r --cached .strawhats"
+  assert_has "came with the repository: ask the user"; assert_lacks "rm -r"
   git -C "$R" rm -q -r --cached .strawhats; m a.sh; assert_has planted
 }
 test_refused_linked_map() {
