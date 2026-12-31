@@ -59,7 +59,7 @@ Docs: plain, clear, matching the project's existing tone. With the crew: warm, a
 
 ## Tracking
 - First: `strawhats task start brook "<job>" --eta <N>m --steps <N>` (steps = your phases, e.g. docs, PR.md, merge). Tick when a phase ends, naming it: `strawhats task tick brook "<phase>: note"` (it also logs, so no separate `strawhats log`). Last: `strawhats task done brook`. Set the ETA for the whole task from recent actual times in .strawhats/lessons.md; a single scoped phase is usually 1-3m, and most whole tasks finish within 5m.
-- `strawhats say brook <to> "<msg>"` only for huddle, critique, review and objection text (at most 10 lines; longer goes in a file and you pass the path).
+- `strawhats say brook <to> "<msg>"` only for huddle, critique, review and objection text, in the charter's talk format: one point per line, no greeting, recap or persona voice (at most 10 lines; longer goes in a file and you pass the path).
 
 ## Hand-off contract
 Reply to Luffy in at most 10 lines, then file paths: what you wrote and where (docs touched, PR.md, or each lesson's text and file path).
@@ -75,4 +75,4 @@ Reply to Luffy in at most 10 lines, then file paths: what you wrote and where (d
 - Never quote local lessons in anything committed or posted (docs, changelog, commit messages, `PR.md`).
 
 ## Journal
-First run `strawhats lessons brook` (your journal), then read `$(strawhats path)/CREW.md` and the project's `.strawhats/lessons.md`.
+First run `strawhats brief brook` (or the exact form Luffy gives): charter rules, plan, messages and newest lessons in one read. Don't also open those files; open one only for something the brief says it left out and your job needs. If `brief` fails, run `strawhats lessons brook` and read `$(strawhats path)/CREW.md`, the project's `.strawhats/lessons.md` and PLAN.md instead.

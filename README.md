@@ -1,6 +1,6 @@
 # StrawHats 🏴‍☠️
 
-An 8-member AI software crew for Claude Code. Summon it into any project and it takes a requirement
+A 9-member AI software crew for Claude Code. Summon it into any project and it takes a requirement
 from idea to a reviewed pull request on its own. It plans, builds, tests, reviews and documents the
 change, and it stops only when it has opened a PR it stands behind, or has a clear escalation for you.
 
@@ -22,6 +22,7 @@ change, and it stops only when it has opened a PR it stands behind, or has a cle
 | **Robin** | Reviewer | Fresh-context gate: runs tests and lint herself, evidence table, verdict |
 | **Zoro** | Devil's Advocate | Attacks the plan, then the result |
 | **Brook** | Docs, Release, Soul Keeper | Docs, PR text, and the retro that makes the crew evolve |
+| **Rayleigh** | Mentor | Questions your idea before a voyage and teaches you what was built after it |
 
 Their souls live in [`agents/`](agents) and [`souls/luffy.md`](souls/luffy.md). The rules they share are in [`CREW.md`](CREW.md).
 
@@ -35,7 +36,7 @@ git clone <your-strawhats-repo-url> ~/strawhats
 strawhats doctor
 ```
 
-After pulling crew updates, re-run `install.sh`; otherwise the plugin cache (hooks, agents, skills) stays old. `strawhats doctor` compares only the hooks, so it can say ok while agents and skills are stale. After updating to 0.8.0, start a new session and confirm `~/.claude/plugins/installed_plugins.json` shows 0.8.0.
+After pulling crew updates, re-run `install.sh`; otherwise the plugin cache (hooks, agents, skills) stays old. `strawhats doctor` compares only the hooks, so it can say ok while agents and skills are stale. After updating to 0.9.0, start a new session and confirm `~/.claude/plugins/installed_plugins.json` shows 0.9.0.
 
 `install.sh` does four things:
 - records the clone as the crew home
@@ -55,6 +56,7 @@ It is safe to re-run.
 | From any terminal (headless) | `strawhats go "<requirement>"` |
 | Check a run | `strawhats status` |
 | Watch progress (no model tokens) | `strawhats board` (or `strawhats board --watch`) |
+| Ask the mentor about what was built | `/strawhats rayleigh <question>` |
 | See which tests a change needs | `strawhats affected` ([module map](#module-map-which-tests-are-due)) |
 
 In chat, `/strawhats board`, `/strawhats status`, `/strawhats doctor` and `/strawhats active` run that command and show its output, with no kickoff. Longer text is a kickoff. `board --watch` is for a terminal only.
@@ -76,7 +78,7 @@ tools. Add more tools with `STRAWHATS_EXTRA_TOOLS="Bash(docker:*)"`. The model d
 `STRAWHATS_MODEL` to change it. Every member, headless Luffy included, runs at `effort: medium`; `STRAWHATS_EFFORT` overrides it for headless runs.
 The `STRAWHATS_MODEL` setting is for headless Luffy only; never set STRAWHATS_MODEL below sonnet.
 
-Crew models are never below sonnet. Talk to Luffy on opus (set it with `/model`; the crew cannot switch it). Nami runs on sonnet, or opus for big or risky runs, and Luffy logs why. Franky, Usopp and Chopper huddle, build and fix on sonnet. Robin is always opus. Zoro and Brook stay on sonnet.
+Crew models are never below sonnet. Talk to Luffy on opus (set it with `/model`; the crew cannot switch it). Nami runs on sonnet, or opus for big or risky runs, and Luffy logs why. Franky, Usopp and Chopper huddle, build and fix on sonnet. Robin is always opus. Zoro, Brook and Rayleigh stay on sonnet.
 
 ### Progress, logs and drift (plain bash, zero model tokens for the CLI itself; each member call is still one turn)
 
@@ -84,6 +86,7 @@ Crew models are never below sonnet. Talk to Luffy on opus (set it with `/model`;
 |---|---|
 | `strawhats task start <member> "<job>" --eta <N>m [--steps <N>]` | Start a job; `task tick <member> "AC-x: note"` marks an AC done; `task done <member>` records actual vs estimated time in `.strawhats/TASKS.md` |
 | `strawhats say <from> <to> "<msg>"` | Signed, timestamped entry in `DISCUSSION.md`; refuses more than 10 lines |
+| `strawhats brief <member> [--full]` | What a member needs to start, in one read; see [Keeping crew talk small](#keeping-crew-talk-small) |
 | `strawhats tokens <member> <n> [<member> <n> ...]` | Luffy records model tokens per member, once per wave (the count is each spawn's reported `subagent_tokens` total). Append-only: the first call is final; correct with a negative number, e.g. `strawhats tokens franky -1200`. `luffy` is refused |
 | `strawhats board [--watch]` | Per-member progress bars, ⚠️ overdue, 💤 stalled, run phase, tokens per member and % of the run total (sums to 100, largest-remainder rounding), `luffy: n/a` (the main session's tokens are not visible to the CLI), last 5 log lines |
 | `strawhats scope <franky\|usopp\|chopper>` | Lists files changed outside that member's `Owns:` slice in `PLAN.md` |
@@ -92,6 +95,26 @@ Crew models are never below sonnet. Talk to Luffy on opus (set it with `/model`;
 Members tick during long steps; an open task exempts the stop guard only while its last tick is younger than `STRAWHATS_TASK_TTL_MIN` (minutes, default 30).
 
 Env: `STRAWHATS_STALL_MIN` (minutes without a tick before 💤, default 5), `STRAWHATS_BOARD_INTERVAL` (watch refresh seconds, default 5). Old runs, `TASKS.md` included, move to `.strawhats/runs/` when a new run starts.
+
+### Keeping crew talk small
+
+Each spawn starts with an empty memory, so reading costs more than talking. Instead of opening the charter, journal, project lessons, plan and discussion one by one, a member runs `strawhats brief <member>`, which prints:
+
+- the charter's talk format, decision rules, non-negotiables and memory rules, copied from `CREW.md`
+- the newest 5 journal lessons and 5 project lessons (`STRAWHATS_BRIEF_LESSONS` changes the number), plus the newest time estimates
+- `PLAN.md`; devs get only the heading and `Owns:` line of other members' slices, and `--full` keeps those slices (pair reviews use it)
+- messages to or from the member, every DECISION, and all hand-written text in `DISCUSSION.md`
+
+Whatever it cuts, it says so and where to read it:
+
+- The charter header lists the sections left out, and each cut slice names `--full`.
+- Older lessons, and other lines it does not show from a lesson file, are counted with where to read them.
+- Only other members' `strawhats say` entries are hidden, and they are counted.
+- Only `### Slice` headings are slices. If a code fence in `PLAN.md` is never closed, or your own slice, Acceptance or Interface heading is only inside one, the plan is printed whole, with the reason.
+
+Robin gets no messages, because she judges the code, not the story. Nami, Brook and Rayleigh get the path of the plan, and Brook and Rayleigh the path of the discussion. Without an active run it prints only the charter rules and journal lessons. If the last run is finished or stale, it also names its state and the plan, discussion and lessons paths, never their text; Robin gets no `DISCUSSION.md` path. Luffy reads the full files.
+
+Members write to each other in the short talk format in `CREW.md`: one point per line, no greetings or recaps, but plain words, so you can still read the log.
 
 ## How a run works
 
@@ -107,11 +130,23 @@ Env: `STRAWHATS_STALL_MIN` (minutes without a tick before 💤, default 5), `STR
 6. **Luffy** opens a draft PR: only after Robin APPROVE, no BLOCKING from Zoro, and `PR.md` exists. Developers never open PRs.
 7. **Brook** runs the retro, including estimated vs actual time and tokens per member. Lessons are saved on your machine only, never committed or pushed, and every member reads them on the next run.
 
+8. **Rayleigh** writes the lesson, at the same time as the retro.
+
 **Bugfix flow:** the same, but Chopper and one dev (Luffy picks, and logs why) huddle. Chopper reproduces with a failing test, the dev fixes, and they review each other. Chopper is not in the feature flow.
 
 **Rework loop:** Robin or Zoro rejections go back to the devs (and Chopper on bugs) until the gate passes, with at most 3 gate rounds in total. If round 3 still fails, Luffy writes `.strawhats/ESCALATION.md` instead of a PR. Hand-offs to Luffy are at most 10 lines plus file paths.
 
 Run files live in `<project>/.strawhats/`. It is excluded from git through `.git/info/exclude`, never committed.
+
+## Rayleigh, your mentor
+
+Rayleigh teaches you, not the crew. He builds nothing, blocks nothing and stays silent during the voyage.
+
+- **Before:** in the `/strawhats` chat he asks up to 3 questions about your idea, names the strongest alternative and one risk, then hands back to Luffy. Say "skip" to pass. Nothing sails until you agree the terms.
+- **After:** he writes `.strawhats/LEARN.md`: why it was built this way, the trade-offs, 2–3 concepts with references to the real code, and a small exercise. Luffy shows you the short version. Old lessons move to `.strawhats/runs/` with their run.
+- **Any time:** `/strawhats rayleigh <question>` opens a chat with him about the last voyage or the code.
+
+The lesson costs one extra spawn on sonnet per voyage. Put "no lesson" in the requirement to skip it; review runs have none. `/strawhats:go` has no questions before, because it starts at once.
 
 ## Module map: which tests are due
 
@@ -226,7 +261,7 @@ CREW.md           shared charter
 skills/go/        /strawhats:go — Luffy's run loop
 user-skills/      /strawhats — Luffy's kickoff chat (personal skill, linked by install.sh)
 souls/luffy.md    Luffy's soul (the main session)
-agents/           the other 7 souls (subagents)
+agents/           the other 8 souls (subagents)
 memory/           starter journals (public; new lessons stay on your machine)
 playbooks/        per-task-type adjustments
 hooks/            Stop guard, guard-git (protected-branch push guard)

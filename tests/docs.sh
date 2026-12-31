@@ -26,13 +26,14 @@ section() {
   echo "$out"
 }
 AGENTS=(agents/*.md)
+SAILORS=(agents/{brook,chopper,franky,nami,robin,usopp,zoro}.md)   # everyone who works during the voyage: not Rayleigh, who stays silent
 
 test_ac1_agents_have_effort_medium_and_expected_models() {
-  (( ${#AGENTS[@]} == 7 )) || fail "expected 7 agent files, found ${#AGENTS[@]}"
+  (( ${#AGENTS[@]} == 8 )) || fail "expected 8 agent files, found ${#AGENTS[@]}"
   local a; for a in "${AGENTS[@]}"; do grep -qx 'effort: medium' "$a" || fail "$a lacks the line 'effort: medium'"; done
   # Expected model per member (state, not a diff, so it holds on any branch). Change only on purpose.
   # robin defaults to opus, the rest to sonnet; Luffy passes opus per spawn where the go skill says so.
-  local -A want=( [brook]=sonnet [chopper]=sonnet [franky]=sonnet [nami]=sonnet [robin]=opus [usopp]=sonnet [zoro]=sonnet )
+  local -A want=( [brook]=sonnet [chopper]=sonnet [franky]=sonnet [nami]=sonnet [rayleigh]=sonnet [robin]=opus [usopp]=sonnet [zoro]=sonnet )
   local f m got
   for f in "${AGENTS[@]}"; do
     m="$(basename "$f" .md)"; got="$(grep -m1 '^model:' "$f")"
@@ -53,7 +54,7 @@ test_ac11_robin_runs_tests_and_shows_evidence() {
   need agents/robin.md "run the test and lint commands yourself" "## Evidence" "tail -n 40"
 }
 test_ac12_every_agent_tracks_and_caps_handoffs() {
-  local a; for a in "${AGENTS[@]}"; do need "$a" "at most 10 lines" "strawhats task start" "strawhats task tick" "strawhats task done" "strawhats say"; done
+  local a; for a in "${SAILORS[@]}"; do need "$a" "at most 10 lines" "strawhats task start" "strawhats task tick" "strawhats task done" "strawhats say"; done
   need agents/nami.md "Owns:"
   need agents/brook.md "estimated vs actual"
 }
@@ -201,7 +202,7 @@ test_chat_commands() {
     'Anything else, including nothing, is a kickoff, e.g. "status page for my app"'
   n="$(grep -n -m1 '^## Chat commands' "$k" | cut -d: -f1)"; m="$(grep -n -m1 '^## 0[.]' "$k" | cut -d: -f1)"
   [[ -n "$n" && -n "$m" ]] && (( n < m )) || fail "$k: chat commands must come before step 0"
-  need "$k" 'argument-hint: "[--local] [rough idea] | board | status | doctor | active"'
+  need "$k" 'argument-hint: "[--local] [rough idea] | board | status | doctor | active | rayleigh [question]"'
 }
 test_doc_chat_and_push() {
   need README.md "strawhats can-push" '`yes:`' '`no:`' '`unknown:`' "/strawhats board" "/strawhats status" \
@@ -212,14 +213,51 @@ test_doc_chat_and_push() {
 test_doc_version() {
   local v old new
   v="$(python3 -c 'import json; print(json.load(open(".claude-plugin/plugin.json"))["version"])')"
-  [[ "$(printf '0.8.0\n%s\n' "$v" | sort -V | head -n 1)" == 0.8.0 ]] || fail "plugin version $v is older than 0.8.0"
-  need README.md "After updating to 0.8.0"
+  [[ "$(printf '0.9.0\n%s\n' "$v" | sort -V | head -n 1)" == 0.9.0 ]] || fail "plugin version $v is older than 0.9.0"
+  need README.md "After updating to $v" "shows $v."
+  local other; other="$(grep -F 'After updating to' README.md | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | grep -vFx "$v" || true)"
+  [[ -z "$other" ]] || fail "a README.md 'After updating to' line names another version than $v: $other"
+  [[ "$(grep -m1 '^## ' CHANGELOG.md)" == "## $v" ]] || fail "the top CHANGELOG.md entry is not '## $v'"
+  new="$(grep -n -m1 '^## 0\.9\.0' CHANGELOG.md | cut -d: -f1)"; old="$(grep -n -m1 '^## 0\.8\.0' CHANGELOG.md | cut -d: -f1)"
+  [[ -n "$new" && -n "$old" ]] && (( new < old )) || fail "CHANGELOG.md needs '## 0.9.0' above '## 0.8.0'"
   new="$(grep -n -m1 '^## 0\.8\.0' CHANGELOG.md | cut -d: -f1)"; old="$(grep -n -m1 '^## 0\.7\.0' CHANGELOG.md | cut -d: -f1)"
   [[ -n "$new" && -n "$old" ]] && (( new < old )) || fail "CHANGELOG.md needs '## 0.8.0' above '## 0.7.0'"
   new="$(grep -n -m1 '^## 0\.6\.0' CHANGELOG.md | cut -d: -f1)"; old="$(grep -n -m1 '^## 0\.5\.0' CHANGELOG.md | cut -d: -f1)"
   [[ -n "$new" && -n "$old" ]] && (( new < old )) || fail "CHANGELOG.md needs '## 0.6.0' above '## 0.5.0'"
   new="$(grep -n -m1 '^## 0\.7\.0' CHANGELOG.md | cut -d: -f1)"; old="$(grep -n -m1 '^## 0\.6\.0' CHANGELOG.md | cut -d: -f1)"
   [[ -n "$new" && -n "$old" ]] && (( new < old )) || fail "CHANGELOG.md needs '## 0.7.0' above '## 0.6.0'"
+}
+
+test_doc_brief() {
+  local a m
+  for a in "${SAILORS[@]}"; do m="$(basename "$a" .md)"; need "$a" "First run \`strawhats brief $m\`" "If \`brief\` fails" "talk format"; done
+  need skills/go/SKILL.md 'first run `strawhats brief <name>`' 'strawhats brief <name> --full' "log every DECISION in DISCUSSION.md before you spawn"
+  need skills/go/SKILL.md 'pasted in unless they were said to that member or to `all`'
+  need agents/zoro.md 'strawhats say zoro nami'
+  need CREW.md "## Talk format" "Never shorten an error message"
+  need README.md "strawhats brief <member> [--full]" "STRAWHATS_BRIEF_LESSONS"
+  need agents/nami.md '`### Interface`' '`### Slice F (Franky)`'
+  need "$(section skills/go/SKILL.md '^## 4[.]')" 'strawhats say <self> <partner>' \
+    "log the agreed interface, or your choice where they still differ, as a DECISION line"
+  need "$(section README.md '^### Keeping crew talk small')" "sections left out" "names \`--full\`" "plan is printed whole" \
+    "hand-written text" "other lines it does not show" "finished or stale" "Robin gets no \`DISCUSSION.md\` path" \
+    "never closed" "only inside one" "Only \`### Slice\` headings are slices"
+}
+
+test_doc_rayleigh() {
+  local a=agents/rayleigh.md s
+  need "$a" "First run \`strawhats brief rayleigh\`" "Ask at most 3 questions" "## Why this way" "## Trade-offs" "## Concepts" "<<'STRAWHATS_LEARN'" \
+    "Silent during the voyage" "Never edit, create or delete anything except \`RUN/LEARN.md\`" "never invent one"
+  grep -qx 'tools: Read, Grep, Glob, Bash' "$a" || fail "$a must not have Write or Edit"
+  s="$(section skills/go/SKILL.md '^## 9[.]')"
+  need "$s" "Spawn **rayleigh** in \`lesson\` mode" "Skip him when" "never part of a gate"
+  (( $(grep -n -m1 'Spawn \*\*rayleigh' "$s" | cut -d: -f1) < $(grep -n -m1 'Run `strawhats finish`' "$s" | cut -d: -f1) )) || fail "the lesson must come before finish"
+  need "$(section skills/go/SKILL.md '^## 10[.]')" "Rayleigh's reply word for word"
+  s="$(section user-skills/strawhats/SKILL.md '^## 2b[.]')"
+  need "$s" "no spawn" "never agreement to sail" "Skip it if the user says"
+  need "$(section user-skills/strawhats/SKILL.md '^## Chat commands')" 'first word is `rayleigh`' "Change no files, spawn nobody and start no run"
+  need CREW.md "| Rayleigh | Mentor |" '| `LEARN.md` | Rayleigh |'
+  need README.md "## Rayleigh, your mentor" "/strawhats rayleigh <question>" "A 9-member"
 }
 
 test_doc_affected() {
