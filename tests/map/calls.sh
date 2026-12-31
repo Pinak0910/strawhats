@@ -274,3 +274,16 @@ test_calls_sparse_skipped_files_are_named() {
   [[ ! -e app/use.sh ]] || fail "app/use.sh should be outside the sparse checkout"
   calls greet; assert_rc 0; assert_has 'not read: app/use.sh'; assert_lacks 'app/other.sh'
 }
+# a partial clone: git grep cannot read a skipped file's missing blob and says so only on stderr
+test_calls_sparse_partial_clone() {
+  calls_repo; mkdir core app; mv a.sh core/lib.sh; echo greet > app/use.sh; echo other > app/other.sh
+  git add -A; git commit -q -m sparse; git config uploadpack.allowFilter true
+  local src="$R" dst="$R.partial"
+  git clone -q --filter=blob:none --no-checkout "file://$src" "$dst" 2>/dev/null; cd "$dst" || return
+  git sparse-checkout set core; git checkout -q main
+  [[ -n "$(git rev-list --objects --all --missing=print | grep '^?')" ]] || fail "the clone should lack blobs"
+  git cat-file -e HEAD:app/other.sh    # fetched now: a blob that is there and lacks the name is not named
+  local oid; oid="$(git rev-parse HEAD:app/use.sh)"
+  calls greet; assert_rc 0; assert_has 'not read: app/use.sh'; assert_lacks 'not read: app/other.sh'; assert_lacks ', app/other.sh'
+  git rev-list --objects --all --missing=print | grep -qx "?$oid" || fail "the missing blob was fetched"
+}

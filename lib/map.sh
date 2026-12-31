@@ -307,7 +307,7 @@ map_find() {
 # definitions, git grep narrows the files, links.awk classifies the matches, the last awk prints.
 # Limits: callers 4,000 bytes, calls 2,000, definitions 1,000; sure sorts first, so maybe is cut first
 map_calls() {
-  local name="${1#class }" w all found targets raw kept files unread skipped held notread rows="" godef isfile="" callers callees skips
+  local name="${1#class }" w all found targets raw kept files unread skipped held blobs missing notread rows="" godef isfile="" callers callees skips
   [[ -n "$name" ]] && (( ${#name} <= 100 )) && ! has_ctl "$name" || die "$CALLS_USAGE"
   [[ "$name" != *.go ]] || die "map calls does not read Go: give a function name, not a file"
   # asked before leaving the caller's folder; refused below only when no function has the name
@@ -349,6 +349,11 @@ map_calls() {
   skipped="$(git ls-files -t -z | tr '\n\0' '\001\n' | sed -n 's/^S //p')" || die "search failed"
   if [[ -n "$skipped" ]]; then
     held="$({ GIT_NO_LAZY_FETCH=1 "${grep[@]}" --cached -e "$w" || [[ $? == 1 ]]; } | tr '\n\0' '\001\n')" || held="$skipped"
+    # git grep leaves out a blob that a partial clone lacks: those files are named too, and nothing is fetched
+    blobs="$(git ls-files -t -s -z | tr '\n\0' '\001\n' | sed -n 's/^S 1[02][0-7]* \([0-9a-f]*\) [0-3]\t/\1 /p')" || die "search failed"
+    missing="$(printf '%s\n' "$blobs" | awk 'NF { print $1 }' | GIT_NO_LAZY_FETCH=1 git cat-file --batch-check)" || die "search failed"
+    held+=$'\n'"$(awk 'FILENAME == ARGV[1] { if ($2 == "missing") gone[$1]; next }
+      $1 in gone { print substr($0, index($0, " ") + 1) }' <(printf '%s\n' "$missing") <(printf '%s\n' "$blobs"))" || die "search failed"
     skipped="$(awk 'FILENAME == ARGV[1] { held[$0]; next } $0 in held' <(printf '%s\n' "$held") <(printf '%s\n' "$skipped"))" \
       || die "search failed"
   fi
@@ -478,9 +483,13 @@ map_lock() {
 }
 
 map_note() {
-  local who line n=0 i=-1 errors=() paths=() starts=() texts=() reasons=()
+  local who line first="" wait="${STRAWHATS_NOTE_WAIT:-30}" rc=0 n=0 i=-1 errors=() paths=() starts=() texts=() reasons=()
   who="$(member "$1")"
   [[ ! -t 0 ]] || die "notes are read from stdin: strawhats map note $who <<'NOTES' ... NOTES"
+  # an open stdin that nobody writes to would wait forever: only the first byte has a time limit
+  [[ "$wait" =~ ^[1-9][0-9]*$ ]] || wait=30
+  IFS= read -r -d '' -N 1 -t "$wait" first || rc=$?
+  (( rc <= 128 )) || die "no notes on stdin after ${wait}s: strawhats map note $who <<'NOTES' ... NOTES"
   while IFS= read -r line || [[ -n "$line" ]]; do
     n=$((n + 1)); line="${line%$'\r'}"
     [[ ! "$line" =~ ^[[:space:]]*$ ]] || continue
@@ -498,7 +507,7 @@ map_note() {
         fi;;
       *) errors+=("line $n: must start in column 1 with 'file: ', 'note: ' or 'replace: ' (a note is one line)");;
     esac
-  done
+  done < <(printf '%s' "$first"; exec cat)
   (( i >= 0 || ${#errors[@]} )) || die "no notes on stdin (lines: file: <path>, note: <text>)"
 
   local k hashes=() rels=() files=() seen=" " text reason
@@ -563,7 +572,7 @@ cmd_map() {
   # Note text must never reach a child's environment (one string over 128 KB and no program starts). A name the
   # caller exported stays exported when assigned here, local or not, so un-export every name this file assigns
   set +a
-  export -n MAP_FORMAT MAP_LIMIT FIND_LIMIT CALLS_USAGE MAP_DEFS name all targets raw kept unread skipped held notread rows godef isfile grep callers callees skips top CTL C1 MAP_LIB MAP_AWK MAP_COMMON MAP_MAIN MAP_DIR NOTES TOP \
+  export -n MAP_FORMAT MAP_LIMIT FIND_LIMIT CALLS_USAGE MAP_DEFS name all targets raw kept unread skipped held notread rows godef isfile grep callers callees skips top CTL C1 MAP_LIB MAP_AWK MAP_COMMON MAP_MAIN MAP_DIR NOTES TOP blobs missing wait \
     MAP_BAD MAP_SNAP FTOP FREL ERR CLEAN MAP_TMP MAP_LOCK abs base bytes common cur date dir epoch errors files \
     first found from hashes hit i ignored k line lines list lock n names notes now out p path paths piece \
     rc reason reasons rels scan seen starts state stop t tracked text texts w what who word d

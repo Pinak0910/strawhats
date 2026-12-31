@@ -568,3 +568,28 @@ map_cost() {
   echo "writing one 40-word note: ${#w} bytes"
   return "$rc"
 }
+
+# a stdin that is open and never written to must not hang the note call
+test_note_stdin_silent() {
+  new_repo; put a.sh; mkfifo "$R/../fifo.$BASHPID"
+  local f="$R/../fifo.$BASHPID"
+  exec 9<>"$f"
+  OUT="$(STRAWHATS_NOTE_WAIT=1 timeout 8 "$SH" map note usopp <&9 2>&1)"; RC=$?
+  exec 9>&-; rm -f "$f"
+  assert_rc 1; assert_has 'no notes on stdin after 1s'; assert_has "strawhats map note usopp <<'NOTES'"
+  [[ ! -e "$(notes_file)" ]] || fail "something was written"
+}
+test_note_stdin_slow_writer() {
+  new_repo; put a.sh
+  OUT="$({ printf 'file: a.sh\n'; sleep 2; printf 'note: kiwi\n'; } | STRAWHATS_NOTE_WAIT=1 "$SH" map note usopp 2>&1)"; RC=$?
+  assert_rc 0; shows current a.sh kiwi
+  put b.sh 'b() { :; }'    # a late start, within the wait
+  OUT="$({ sleep 2; printf 'file: b.sh\nnote: plum\n'; } | STRAWHATS_NOTE_WAIT=10 "$SH" map note usopp 2>&1)"; RC=$?
+  assert_rc 0; shows current b.sh plum
+}
+test_note_stdin_first_byte() {
+  new_repo; put a.sh
+  feed $'\n\nfile: a.sh\nnote: kiwi'; assert_rc 0; shows current a.sh kiwi
+  feed $'\n\nstray'; assert_rc 1; assert_has 'line 3:'
+  feed $'\xff'; assert_rc 1; assert_has 'line 1:'
+}
