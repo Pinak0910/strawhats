@@ -292,6 +292,9 @@ AWK
   assert_has 'unresolved calls (3)'
   assert_has '  other.sh:1 '; assert_has '  p.py:1 '; assert_has '  a.sh:1 '
   assert_lacks 'g.go:'; assert_lacks 'n.md:'
+  # a DYN that reached the first run would hide every caller
+  calls_repo; echo greet > b.sh
+  DYN=9 calls greet; assert_rc 0; assert_has 'maybe b.sh:1 '
 }
 # a failed second run is never "no unresolved calls"
 test_calls_unresolved_failed_run() {
@@ -341,7 +344,16 @@ test_calls_unresolved_cap() {
   (( sum == left )) || fail "the file counts add to $sum, not $left: $cut"
   [[ "$(grep -o '\.sh ([0-9]*)' <<<"$cut" | wc -l)" == 8 && "$cut" == *', +'*' files ('* ]] || fail "cut line: $cut"
   [[ "$(grep -m1 '^  ' <<<"$OUT")" == '  z_holds.sh:5 '* ]] || fail "the holder file is not first"
-  assert_lacks '  a.sh:1 in'; [[ "$cut" == *'a.sh (1)'* || "$cut" == *' files ('* ]] || fail "$cut"
+  assert_lacks '  a.sh:1 in'
+}
+test_calls_unresolved_cut_long_paths() {
+  calls_repo; stub_rows
+  local i r=() long; long="$(printf 'd%.0s' {1..600})"
+  for (( i = 10; i < 40; i++ )); do r+=("dyn|./$long$i.sh|1|f|\"\$c\"|0"); done
+  dyn_rows "${r[@]}"
+  calls greet; assert_rc 0
+  local bytes; bytes="$(grep '^  cut: ' <<<"$OUT" | wc -c)"
+  (( bytes < 900 )) || fail "the cut line has $bytes bytes"
 }
 # unresolved_e2e <file> <content> <row>: the real links.awk finds the call through a value
 unresolved_e2e() {
@@ -398,4 +410,34 @@ test_calls_sparse_partial_clone() {
   calls greet; assert_rc 0; assert_has 'not read: app/use.sh'; assert_lacks 'not read: app/other.sh'; assert_lacks ', app/other.sh'
   assert_lacks 'unable to read'
   git rev-list --objects --all --missing=print | grep -qx "?$oid" || fail "the missing blob was fetched"
+  # a failing step is never an answer
+  local f
+  for f in 'git|*ls-files*-t*-s*' 'git|*cat-file*' 'awk|*gone\ *substr*' 'git|*grep*-n*^#!*' 'awk|*sh\[*'; do
+    fake "${f%%|*}" "${f#*|}"
+    PATH="$FAKE:$PATH" calls greet; assert_rc 1; assert_has 'search failed'; assert_lacks 'callers'
+  done
+  # when the index search fails, every skipped file is named
+  fake git '*grep*-F*--cached*'
+  PATH="$FAKE:$PATH" calls greet; assert_rc 0; assert_has 'not read: app/other.sh, app/use.sh'
+}
+test_calls_sparse_newline_name_no_stray_error() {
+  calls_repo; mkdir core app; mv a.sh core/lib.sh; echo greet > app/$'nl\nx.sh'
+  git add -A; git commit -q -m sparse; git config uploadpack.allowFilter true
+  local dst="$R.partial"
+  git clone -q --filter=blob:none --no-checkout "file://$R" "$dst" 2>/dev/null; cd "$dst" || return
+  git sparse-checkout set core; git checkout -q main
+  calls greet; assert_rc 0; assert_has 'not read: app/nl?x.sh'; assert_lacks 'error:'
+}
+# the second run reads the disk only, so the files of its languages outside the checkout are counted
+test_calls_sparse_unsearched_count() {
+  calls_repo; mkdir core app; mv a.sh core/lib.sh
+  echo : > app/a.sh; echo pass > app/b.py; echo ';' > app/c.ts; printf '#!/usr/bin/env -S bash -e\n' > app/tool
+  printf 'x\n#!/bin/sh\n' > app/doc; echo x > app/n.md; echo 'package a' > app/g.go
+  git add -A; git commit -q -m sparse; git sparse-checkout set core
+  local want='not searched for unresolved calls, outside the sparse checkout: 4 Bash, Python or JS/TS files'
+  stub_rows; calls greet; assert_rc 0; assert_has "$want"; assert_lacks 'unresolved calls ('
+  dyn_rows 'dyn|./core/lib.sh|1|f|"$c"|0'
+  calls greet; assert_rc 0; assert_has "$want"; assert_has 'unresolved calls (1)'
+  git sparse-checkout disable
+  calls greet; assert_rc 0; assert_lacks 'outside the sparse checkout'
 }

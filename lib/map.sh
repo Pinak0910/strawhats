@@ -308,7 +308,7 @@ map_find() {
 # run (DYN=1) reads every known file for calls through a run-time value, which no name search can find.
 # Limits: callers 4,000 bytes, calls 2,000, definitions and unresolved calls 1,000; sure sorts first, so maybe is cut first
 map_calls() {
-  local name="${1#class }" w all found targets raw kept files unread skipped held blobs missing notread rows="" godef isfile="" callers callees skips dynfiles dyn=""
+  local name="${1#class }" w all found targets raw kept files unread skipped held blobs missing notread rows="" shebang re unsearched="" p k line godef isfile="" callers callees skips dynfiles dyn=""
   [[ -n "$name" ]] && (( ${#name} <= 100 )) && ! has_ctl "$name" || die "$CALLS_USAGE"
   [[ "$name" != *.go ]] || die "map calls does not read Go: give a function name, not a file"
   # asked before leaving the caller's folder; refused below only when no function has the name
@@ -352,9 +352,27 @@ map_calls() {
     # git grep leaves out a blob that a partial clone lacks: those files are named too, and nothing is fetched
     blobs="$(git ls-files -t -s -z | tr '\n\0' '\001\n' | sed -n 's/^S 1[02][0-7]* \([0-9a-f]*\) [0-3]\t/\1 /p')" || die "search failed"
     missing="$(printf '%s\n' "$blobs" | awk 'NF { print $1 }' | GIT_NO_LAZY_FETCH=1 git cat-file --batch-check)" || die "search failed"
+    # the second run reads the disk only: count the files of its languages that are not on it, by extension or, for
+    # a blob that is here, by the "#!" of its first line
+    re='^#![[:space:]]*([^[:space:]]*/)?(env[[:space:]]+((-[^[:space:]]*|[^[:space:]]*=[^[:space:]]*)[[:space:]]+)*([^[:space:]]*/)?)?((ba|da|z|k|a)?sh|python[0-9.]*|node(js)?)([[:space:]]|$)'
+    shebang="$({ GIT_NO_LAZY_FETCH=1 git grep --cached -z -n -a --no-color --no-recurse-submodules -e '^#!' 2>/dev/null || [[ $? == 1 ]]; } \
+      | while IFS= read -r -d '' p && IFS= read -r -d '' k && IFS= read -r line; do
+          if [[ "$k" == 1 && "$line" =~ $re ]]; then printf '%s\n' "${p//$'\n'/$'\001'}"; fi
+        done)" || die "search failed"
+    unsearched="$(printf '%s\n' "$blobs" | while IFS= read -r p; do
+        p="${p#* }"
+        if [[ -n "$p" && ! -e "${p//$'\001'/$'\n'}" ]]; then printf '%s\n' "$p"; fi
+      done | awk 'FILENAME == ARGV[1] { sh[$0]; next }
+        /\.(sh|bash|py|pyi|js|jsx|mjs|cjs|ts|tsx|mts|cts)$/ || (!/\.go$/ && $0 in sh) { n++ }
+        END { if (n) print n }' <(printf '%s\n' "$shebang") -)" || die "search failed"
     # git's "unable to read" for those blobs is dropped, as their files are named; anything else it says is kept
     held="$({ { GIT_NO_LAZY_FETCH=1 "${grep[@]}" --cached -e "$w" 2>&1 >&3 || [[ $? == 1 ]]; } \
-      | { grep -vF -f <(awk '$2 == "missing" { print "unable to read " $1 }' <<< "$missing") >&2 || true; }; } 3>&1 \
+      | awk 'FILENAME == ARGV[1] { if ($2 == "missing") gone["unable to read " $1]; next }
+          # a path with a newline spreads one message over several lines: kept or dropped whole
+          msg == "" && !/^error: \047/ { print; next }
+          { msg = msg (msg == "" ? "" : "\n") $0 }
+          match($0, /unable to read [0-9a-f]+$/) { if (!(substr($0, RSTART) in gone)) print msg; msg = "" }
+          END { if (msg != "") print msg }' <(printf '%s\n' "$missing") - >&2; } 3>&1 \
       | tr '\n\0' '\001\n')" || held="$skipped"
     held+=$'\n'"$(awk 'FILENAME == ARGV[1] { if ($2 == "missing") gone[$1]; next }
       $1 in gone { print substr($0, index($0, " ") + 1) }' <(printf '%s\n' "$missing") <(printf '%s\n' "$blobs"))" || die "search failed"
@@ -401,7 +419,7 @@ map_calls() {
 
   {
     printf '%s\n' "$targets" "$callers" "$callees" "$skips" "$dyn"
-  } | NAME="$name" W="$w" NOTREAD="$notread" awk -F '\t' "$MAP_AWK"'
+  } | NAME="$name" W="$w" NOTREAD="$notread" UNSEARCHED="$unsearched" awk -F '\t' "$MAP_AWK"'
     function path(p) { sub(/^\.\//, "", p); return p }
     function counts(s, m) { return "(" s + 0 " sure, " m + 0 " maybe):" }
     function more(n, what) { cuts = cuts (cuts == "" ? "" : ", ") n " more " what }
@@ -439,12 +457,15 @@ map_calls() {
           for (j = nu - left + 1; j <= nu; j++) if (!(ufile[j] in per)) { per[ufile[j]] = 0; order[++nf] = ufile[j] }
           for (j = nu - left + 1; j <= nu; j++) per[ufile[j]]++
           line = ""
-          for (j = 1; j <= nf && j <= 8; j++) line = line (j > 1 ? ", " : "") order[j] " (" per[order[j]] ")"
+          for (j = 1; j <= nf && j <= 8; j++) line = line (j > 1 ? ", " : "") cut(order[j], 80) " (" per[order[j]] ")"
           for (; j <= nf; j++) other += per[order[j]]
           if (nf > 8) line = line ", +" nf - 8 " files (" other ")"
           print "  cut: " left " more in: " line
         }
       }
+
+      if (ENVIRON["UNSEARCHED"] != "")
+        print "not searched for unresolved calls, outside the sparse checkout: " ENVIRON["UNSEARCHED"] " Bash, Python or JS/TS files"
 
       # one budget for every block; with several definitions the block headings spend it too
       room = 2000
@@ -520,11 +541,14 @@ map_note() {
   who="$(member "$1")"
   [[ ! -t 0 ]] || die "notes are read from stdin: strawhats map note $who <<'NOTES' ... NOTES"
   # an open stdin that nobody writes to would wait forever: only the first byte has a time limit
-  [[ "$wait" =~ ^[1-9][0-9]*$ ]] || wait=30
+  # read refuses a huge number and would then wait with no limit
+  [[ "$wait" =~ ^[1-9][0-9]{0,4}$ ]] || wait=30
   IFS= read -r -d '' -N 1 -t "$wait" first || rc=$?
   (( rc <= 128 )) || die "no notes on stdin after ${wait}s: strawhats map note $who <<'NOTES' ... NOTES"
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    n=$((n + 1)); line="${line%$'\r'}"
+  # the first byte goes back in front of line 1; no child process reads stdin, so none outlives a killed call
+  [[ "$first" != $'\n' ]] || { n=1; first=""; }
+  while IFS= read -r line || [[ -n "$first$line" ]]; do
+    n=$((n + 1)); line="$first$line"; first=""; line="${line%$'\r'}"
     [[ ! "$line" =~ ^[[:space:]]*$ ]] || continue
     case "$line" in
       "file: "*) i=$((i + 1)); paths[i]="${line#file: }"; starts[i]=$n; texts[i]=""; reasons[i]="";;
@@ -540,7 +564,7 @@ map_note() {
         fi;;
       *) errors+=("line $n: must start in column 1 with 'file: ', 'note: ' or 'replace: ' (a note is one line)");;
     esac
-  done < <(printf '%s' "$first"; exec cat)
+  done
   (( i >= 0 || ${#errors[@]} )) || die "no notes on stdin (lines: file: <path>, note: <text>)"
 
   local k hashes=() rels=() files=() seen=" " text reason
@@ -605,11 +629,11 @@ cmd_map() {
   # Note text must never reach a child's environment (one string over 128 KB and no program starts). A name the
   # caller exported stays exported when assigned here, local or not, so un-export every name this file assigns
   set +a
-  export -n MAP_FORMAT MAP_LIMIT FIND_LIMIT CALLS_USAGE MAP_DEFS name all targets raw kept unread skipped held notread rows godef isfile grep callers callees skips dynfiles dyn top CTL C1 MAP_LIB MAP_AWK MAP_COMMON MAP_MAIN MAP_DIR NOTES TOP blobs missing wait \
+  export -n MAP_FORMAT MAP_LIMIT FIND_LIMIT CALLS_USAGE MAP_DEFS name all targets raw kept unread skipped held notread rows godef isfile grep callers callees skips dynfiles dyn top CTL C1 MAP_LIB MAP_AWK MAP_COMMON MAP_MAIN MAP_DIR NOTES TOP blobs missing wait shebang re unsearched \
     MAP_BAD MAP_SNAP FTOP FREL ERR CLEAN MAP_TMP MAP_LOCK abs base bytes common cur date dir epoch errors files \
     first found from hashes hit i ignored k line lines list lock n names notes now out p path paths piece \
     rc reason reasons rels scan seen starts state stop t tracked text texts w what who word d
-  unset CDPATH
+  unset CDPATH TMOUT
   map_ctx
   case "${1-}" in
     find) (( $# == 2 )) || die "usage: strawhats map find <word>"; map_find "$2";;
