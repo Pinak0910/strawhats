@@ -1074,7 +1074,79 @@ JS
   dyn "" ./a.tsx
 }
 
-# the row itself: fields, caps, the enclosing name; long lines and comments give nothing
+# TypeScript: an arrow with a return type is a function wherever it stands
+test_links_dyn_ts_return_types() {
+  links_dir
+  cat > a.ts <<'TS'
+const one = (cb: () => void): void => {
+  cb() //Y
+}
+const three = (cb: F): string => cb(); //Y
+list.map((cb: F): string => cb()) //Y
+useCallback((cb: F): void => {
+  cb() //Y
+})
+run(x, (cb: F): void => cb()) //Y
+const o = { key: (cb: F): void => cb() } //Y
+const p = [(cb: F): void => cb()] //Y
+const curried = (a: A) => (cb: F): void => cb() //Y
+function wrap() { return (cb: F): void => cb() } //Y
+const nested = (cb: F): Promise<Map<string, Array<Foo>>> => cb() //Y
+list.map((cb: F): Map<string, Foo> => cb()) //Y
+const shape = (cb: F): { a: A, b: B } => cb() //Y
+const bare = (cb): void => cb() //Y
+TS
+  cat > b.ts <<'TS'
+const n = (s: string): T => s
+const g = <T extends object>(s: string): T => make(s)
+const h = <K, V>(s: K): V => make(s)
+const u = (s: string): NS.Kind | Other => s
+export const e = (s: string): Map<string, Foo> => make(s)
+n("a"); g("a"); h("a"); u("a"); e("a")
+new Kind(); new Other()
+TS
+  marked a.ts
+  dyn "" ./b.ts
+}
+
+# a ":" after ")" that is a ternary's, a case's or an object's is not a return type
+test_links_dyn_ts_return_type_look_alikes() {
+  links_dir
+  cat > a.ts <<'TS'
+const a = x ? (b) : c => d
+const e = x ? (f): T => g : h
+const i = x ? -(j) : k => l
+const m = { key: (n), other: o => p }
+const q = [x ? y : z, (r), s => t]
+switch (v) { case (w): y2 => z2 }
+const cmp = aa < bb, dd = cc > (ee)
+b(); f(); j(); n(); r(); w(); bb(); cc()
+TS
+  dyn "" ./a.ts
+}
+
+# a comma in type arguments does not end a parameter or a declaration
+test_links_dyn_ts_type_arguments() {
+  links_dir
+  cat > a.ts <<'TS'
+class Foo {}
+function mk(m: Map<string, Foo>) { return new Foo(); }
+function nest(m: Map<string, Map<K, Foo>>, n: N) { return new Foo(); }
+function dflt(m = new Map<string, Foo>()) { return new Foo(); }
+const t: Map<number, Foo> = new Map(); new Foo()
+const v = new Map<string, Foo>(), w = 1; new Foo()
+const x = new ns.Table<string, Foo>(); new Foo()
+const run: Fn<string, Foo> = (y) => 1; run("a"); new Foo()
+TS
+  cat > b.ts <<'TS'
+function lt(a = b < c, cb) { cb() } //Y
+function gt(a: Map<K, V> = d > e, cb) { cb() } //Y
+const s = i < j, k = l > m; k() //Y
+TS
+  dyn "" ./a.ts
+  marked b.ts
+}
+
 # source and "." run the file named at run time
 test_links_dyn_sh_source() {
   links_dir
@@ -1165,6 +1237,7 @@ TS
   marked b.ts
 }
 
+# the row itself: fields, caps, the enclosing name; long lines and comments give nothing
 test_links_dyn_rows() {
   links_dir
   printf 'go() {\n\t"$CMD"\n  "$cmd"\n}\n"${A[@]}"; "$b"\n"$HOME_X" x\n' > a.sh
