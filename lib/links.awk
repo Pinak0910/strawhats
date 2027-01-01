@@ -1069,10 +1069,28 @@ function declared(name, s) {    # a def or import is what the name stands for
     s = PAR[s]
   }
 }
+# the ">" that closes the "<" at k, or k when none does
+function angle_end(k,   j, d) {
+  for (j = k; j <= nt && j < k + 80; j++) {
+    if (T[j] == "<") d++
+    else if (T[j] == ">") { if (!--d) return j }
+    else if ((T[j] == "(" || T[j] == "[" || T[j] == "{") && (j in MT)) j = MT[j]
+    else if (T[j] ~ /^(;|\)|\]|\})$/) break
+  }
+  return k
+}
+# is the "<" at k, in a value, sure to open a type list: "new A.B<...>" or "= <...>("? Elsewhere it may compare
+function type_list(k,   j) {
+  if (lang != "js") return 0
+  if (T[k - 1] == "=") return 1
+  for (j = k - 1; T[j - 1] == "."; j -= 2) {}
+  return T[j - 1] == "new"
+}
 # the last token of the expression that starts at j
 function expr_end(j,   k) {
   for (k = j; k <= nt; k++) {
     if ((T[k] == "(" || T[k] == "[" || T[k] == "{") && (k in MT)) k = MT[k]
+    else if (T[k] == "<" && type_list(k)) k = angle_end(k)
     else if (T[k] == ")" || T[k] == "]" || T[k] == "}" || T[k] == "," || T[k] == ";") return k - 1
     if (TF[k + 1] && T[k] !~ /^(=|=>|\+|-|\*|\/|&&|\|\||\?\?|\?|:|\.|\?\.|\(|\[|\{)$/ &&
         T[k + 1] !~ /^(\+|-|\*|\/|&&|\|\||\?\?|\?|:|\.|\?\.)$/) return k
@@ -1080,7 +1098,7 @@ function expr_end(j,   k) {
   return nt
 }
 # the names a parameter list or a pattern binds, between the brackets at a and b
-function bind_list(a, b, s, pattern,   k, want, t) {
+function bind_list(a, b, s, pattern,   k, want, t, typed) {
   want = 1
   for (k = a + 1; k < b; k++) {
     t = T[k]
@@ -1093,8 +1111,12 @@ function bind_list(a, b, s, pattern,   k, want, t) {
       PARAM[s, t] = 1; want = 0
     }
     else if (t == "=" || t == ":") {    # a default or a type: on to the next item
-      want = 0
-      for (k++; k < b && T[k] != ","; k++) if ((T[k] == "(" || T[k] == "[" || T[k] == "{") && (k in MT)) k = MT[k]
+      want = 0; typed = t == ":" && lang == "js"    # in a type, every "<" opens a list
+      for (k++; k < b && T[k] != ","; k++) {
+        if (T[k] == "=") typed = 0
+        if ((T[k] == "(" || T[k] == "[" || T[k] == "{") && (k in MT)) k = MT[k]
+        else if (T[k] == "<" && (typed || type_list(k))) k = angle_end(k)
+      }
       k--
     }
     else if ((t == "(" || t == "[" || t == "{") && (k in MT)) k = MT[k]
@@ -1175,6 +1197,7 @@ function py_targets(k, e, s,   j, from, x, stop, lam) {
 
 # what a JS value is: "def" for a function, class or require, else "set"
 function js_value(j, name,   c) {
+  if (T[j] == "<" && (c = angle_end(j)) > j) j = c + 1    # the type parameters of an arrow
   if (T[j] == "function" || T[j] == "class" || T[j] == "async") return "def"
   if (T[j] == "require" && T[j + 1] == "(" && ((j + 1) in MT)) {
     # require("x").y is an import of y; kept under another name, or called, it is a value like any other
@@ -1195,18 +1218,21 @@ function pattern_names(a, b, s,   k, t) {
   }
 }
 # the body of the function whose parameters open at k: its first token, or 0
-function js_body(k,   c, p, j, m) {
+function js_body(k,   c, p, j, m, named) {
   c = MT[k]; p = T[k - 1]
   if (T[c + 1] == "=>") return c + 2
-  if (p ~ /^(if|for|while|switch|with|catch|return)$/) return 0
-  if (!(idtok(p) || p == "*" || p == "]" || p == ">" || p == "\"")) return 0
-  if (T[c + 1] == "{") return c + 1
+  if (p ~ /^(if|for|while|switch|with|catch|case)$/) return 0
+  named = p != "return" && (idtok(p) || p == "*" || p == "]" || p == ">" || p == "\"")    # a method or function
+  if (T[c + 1] == "{") return named ? c + 1 : 0
   if (T[c + 1] != ":") return 0
+  # an arrow with a return type; after "?" or any other operator the ":" is a ternary's
+  if (!named && p !~ /^(return|=|\(|,|:|\[|\{|=>|\|\|=|&&=|\?\?=)$/) return 0
   for (j = c + 2; j <= nt && j < c + 80; j++) {
     if (T[j] == "=>") return j + 1
-    if (T[j] == "{") { if (T[j - 1] !~ /^(:|\||&|<|,)$/) return j; if (j in MT) j = MT[j] }
+    if (T[j] == "{") { if (T[j - 1] !~ /^(:|\||&|<|,)$/) return named ? j : 0; if (j in MT) j = MT[j] }
     else if ((T[j] == "(" || T[j] == "[") && (j in MT)) j = MT[j]
-    else if (T[j] ~ /^(;|=|\)|\]|\})$/) return 0
+    else if (T[j] == "<") j = angle_end(j)
+    else if (T[j] ~ /^(;|,|=|\)|\]|\})$/) return 0
   }
   return 0
 }
@@ -1221,7 +1247,7 @@ function js_scopes(   k, t, j, b, e, s, c, q, kind, name, nb, brace, cls) {
       if (T[b - 1] == "=>") ARROW[k] = 1
       e = T[b] == "{" && (b in MT) ? MT[b] : expr_end(b)
       s = span_scope(k, e); bind_list(k, MT[k], s, 0)
-    } else if (t == "=>" && idtok(T[k - 1]) && !(T[k - 2] == ":" && T[k - 3] == ")")) {    # not a return type
+    } else if (t == "=>" && idtok(T[k - 1]) && !(T[k - 2] == ":" && T[k - 3] == ")") && T[k - 2] !~ /^(\.|\||&)$/) {    # not a return type
       b = k + 1; e = T[b] == "{" && (b in MT) ? MT[b] : expr_end(b)
       s = span_scope(k - 1, e); PARAM[s, T[k - 1]] = 1
     }
@@ -1250,7 +1276,8 @@ function js_scopes(   k, t, j, b, e, s, c, q, kind, name, nb, brace, cls) {
         else if (!idtok(name)) break
         q = j + 1
         if (T[q] == ":") for (q++; q <= nt && T[q] !~ /^(=|,|;|of|in)$/ && !(TF[q] && T[q - 1] !~ /^(:|\||&)$/); q++)
-          if ((T[q] == "(" || T[q] == "[" || T[q] == "{" || T[q] == "<") && (q in MT)) q = MT[q]
+          if ((T[q] == "(" || T[q] == "[" || T[q] == "{") && (q in MT)) q = MT[q]
+          else if (T[q] == "<") q = angle_end(q)
         kind = "set"
         if (T[q] == "=") { NOSET[q] = 1; kind = js_value(q + 1, name) }
         if (c) { if (kind == "def" && T[q + 1] == "require") for (b = c; b < MT[c]; b++) { if (name_tok(T[b])) DEF[s, T[b]] = 1 } else pattern_names(c, MT[c], s) }
