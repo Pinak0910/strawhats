@@ -257,17 +257,21 @@ test_doc_memory() {
   lacks "$s" 'rmdir'
   need README.md 'lib/              ' '.strawhats/map/'
   need "$(section CHANGELOG.md '^## 0[.]10[.]0')" 'strawhats map' 'install.sh'
+  need "$s" 'strawhats map calls <function>' '`sure`' '`maybe`' '`not listed:`' '`not read:`' 'default import under another name' 'Go is not read'
+  need "$(section CHANGELOG.md '^## 0[.]11[.]0')" 'strawhats map calls' 'install.sh'
   need CONTRIBUTING.md 'bash tests/map.sh'
 }
 
 test_doc_version() {
   local v old new
   v="$(python3 -c 'import json; print(json.load(open(".claude-plugin/plugin.json"))["version"])')"
-  [[ "$(printf '0.10.0\n%s\n' "$v" | sort -V | head -n 1)" == 0.10.0 ]] || fail "plugin version $v is older than 0.10.0"
+  [[ "$(printf '0.11.0\n%s\n' "$v" | sort -V | head -n 1)" == 0.11.0 ]] || fail "plugin version $v is older than 0.11.0"
   need README.md "After updating to $v" "shows $v."
   local other; other="$(grep -F 'After updating to' README.md | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | grep -vFx "$v" || true)"
   [[ -z "$other" ]] || fail "a README.md 'After updating to' line names another version than $v: $other"
   [[ "$(grep -m1 '^## ' CHANGELOG.md)" == "## $v" ]] || fail "the top CHANGELOG.md entry is not '## $v'"
+  new="$(grep -n -m1 '^## 0\.11\.0' CHANGELOG.md | cut -d: -f1)"; old="$(grep -n -m1 '^## 0\.10\.0' CHANGELOG.md | cut -d: -f1)"
+  [[ -n "$new" && -n "$old" ]] && (( new < old )) || fail "CHANGELOG.md needs '## 0.11.0' above '## 0.10.0'"
   new="$(grep -n -m1 '^## 0\.10\.0' CHANGELOG.md | cut -d: -f1)"; old="$(grep -n -m1 '^## 0\.9\.0' CHANGELOG.md | cut -d: -f1)"
   [[ -n "$new" && -n "$old" ]] && (( new < old )) || fail "CHANGELOG.md needs '## 0.10.0' above '## 0.9.0'"
   new="$(grep -n -m1 '^## 0\.9\.0' CHANGELOG.md | cut -d: -f1)"; old="$(grep -n -m1 '^## 0\.8\.0' CHANGELOG.md | cut -d: -f1)"

@@ -8,6 +8,7 @@
 MAP_FORMAT=1
 MAP_LIMIT=6000      # bytes: the function list, and the index
 FIND_LIMIT=3000     # bytes: names and notes, each
+CALLS_USAGE="usage: strawhats map calls <function>"
 CTL=$'[\001-\037\177]'
 C1=$'\xc2['$'\x80'$'-\x9f'']'
 MAP_LIB="${BASH_SOURCE[0]%/*}"
@@ -139,6 +140,23 @@ map_keep() {
       [[ ! -L "$d" && ! -e "$d/.git" ]] || continue 2
     done
     printf './%s\n' "$p"
+  done
+}
+
+# map_unread: NUL paths (as for map_keep) -> the ones nobody searches: unreadable, a nested repository or
+# submodule, or a symlink that leaves this repository
+map_unread() {
+  local p top
+  top="$(pwd -P)" || return 1
+  tr '\n\0' '\001\n' | while IFS= read -r p; do
+    p="${p%/}"
+    if [[ -L "$p" ]]; then
+      [[ "$(readlink -f -- "$p" 2>/dev/null)" != "$top"/* ]] || continue
+    elif [[ -f "$p" ]]; then
+      [[ ! -r "$p" ]] || continue
+    elif [[ ! -d "$p" ]]; then continue
+    fi
+    printf '%s\n' "$p"
   done
 }
 
@@ -284,6 +302,217 @@ map_find() {
   [[ -n "$names" || ( -n "$notes" && -z "$MAP_BAD" ) ]] || echo "nothing found"
 }
 
+# ---------- calls ----------
+# map_calls <function>: who calls it and what it calls, searched now; nothing is stored. scan.awk finds the
+# definitions, git grep narrows the files, links.awk classifies the matches, the last awk prints. A second links.awk
+# run (DYN=1) reads every known file for calls through a run-time value, which no name search can find.
+# Limits: callers 4,000 bytes, calls 2,000, definitions and unresolved calls 1,000; sure sorts first, so maybe is cut first
+map_calls() {
+  local name="${1#class }" w all found targets raw kept files unread skipped held blobs missing notread rows="" shebang re unsearched="" p k line godef isfile="" callers callees skips dynfiles dyn="" big="" oversize="" dynfail=""
+  [[ -n "$name" ]] && (( ${#name} <= 100 )) && ! has_ctl "$name" || die "$CALLS_USAGE"
+  [[ "$name" != *.go ]] || die "map calls does not read Go: give a function name, not a file"
+  # asked before leaving the caller's folder; refused below only when no function has the name
+  [[ ! -f "$name" ]] || isfile=1
+  cd "$TOP" || die "cannot enter $TOP"
+  MAP_DEFS=""
+  trap '[[ -z "$MAP_DEFS" ]] || rm -f "$MAP_DEFS"' EXIT
+  trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
+  MAP_DEFS="$(mktemp "${TMPDIR:-/tmp}/strawhats-calls.XXXXXX")" || die "cannot create a temporary file"
+
+  # sort -u: an unmerged path is listed once per stage
+  all="$(git ls-files -z --cached --others --exclude-standard | map_keep | sort -u)" || die "search failed"
+  found="$(printf '%s\n' "$all" | tr '\n' '\0' | xargs -0 awk -f "$MAP_LIB/scan.awk")" || die "search failed"
+  # line-0 rows give a file's language; Go definitions are kept out of what links.awk reads
+  printf '%s\n' "$found" | awk -F '\t' '$2 == 0 { lang[$1] = $3 } NF >= 3 && lang[$1] != "go"' > "$MAP_DEFS" || die "search failed"
+  # a Bash name is taken whole; elsewhere "exports.run" searches for "run"
+  w="$(W="$name" awk -F '\t' '$2 == 0 { lang[$1] = $3; next } lang[$1] == "sh" && $3 == ENVIRON["W"] { hit = 1 }
+    END { n = ENVIRON["W"]; if (!hit) sub(/.*\./, "", n); print n }' "$MAP_DEFS")" || die "search failed"
+  [[ -n "$w" ]] || die "$CALLS_USAGE"
+  targets="$(printf '%s\n' "$found" | W="$w" awk -F '\t' '
+    BEGIN { w = ENVIRON["W"] }
+    NF < 3 { next }
+    $2 == 0 { lang[$1] = $3; next }
+    { n = $3; sub(/^class /, "", n)
+      if (n == w || (lang[$1] != "sh" && substr(n, length(n) - length(w)) == "." w))
+        print (lang[$1] == "go" ? "go" : "def") "\t" $1 "\t" $2 "\t" $3 }' | sort -t $'\t' -k1,1 -k2,2 -k3,3n)" || die "search failed"
+  [[ -z "$isfile" || ( "$name" == "$w" && -n "$targets" ) || $'\n'"$targets"$'\n' == *$'\t'"$name"$'\n'* ]] \
+    || die "give a function name, not a file"
+
+  # -a, not -I: a file marked -diff or binary, or holding a NUL, can still hold a caller.
+  # Twice: --untracked skips a tracked file that .gitignore matches
+  local grep=(git grep -l -z -w -F -a --no-color --no-recurse-submodules)
+  raw="$({ { "${grep[@]}" --untracked -e "$w" || [[ $? == 1 ]]; } && { "${grep[@]}" -e "$w" || [[ $? == 1 ]]; }; } \
+    | tr '\n\0' '\001\n' | sort -u)" || die "search failed"
+  kept="$(printf '%s\n' "$raw" | tr '\n\001' '\0\n' | map_keep)" || die "search failed"
+  # git grep says nothing about these, so they are named whether or not they hold the name
+  unread="$(git ls-files -z --cached --others --exclude-standard | map_unread | sort -u)" || die "search failed"
+  # outside a sparse checkout there is no file to read: the index says which hold the name (all, if it cannot)
+  skipped="$(git ls-files -t -z | tr '\n\0' '\001\n' | sed -n 's/^S //p')" || die "search failed"
+  if [[ -n "$skipped" ]]; then
+    # git grep leaves out a blob that a partial clone lacks: those files are named too, and nothing is fetched
+    blobs="$(git ls-files -t -s -z | tr '\n\0' '\001\n' | sed -n 's/^S 1[02][0-7]* \([0-9a-f]*\) [0-3]\t/\1 /p')" || die "search failed"
+    missing="$(printf '%s\n' "$blobs" | awk 'NF { print $1 }' | GIT_NO_LAZY_FETCH=1 git cat-file --batch-check)" || die "search failed"
+    # the second run reads the disk only: count the files of its languages that are not on it, by extension or, for
+    # a blob that is here, by the "#!" of its first line
+    re='^#![[:space:]]*([^[:space:]]*/)?(env[[:space:]]+((-[^[:space:]]*|[^[:space:]]*=[^[:space:]]*)[[:space:]]+)*([^[:space:]]*/)?)?((ba|da|z|k|a)?sh|python[0-9.]*|node(js)?)([[:space:]]|$)'
+    shebang="$({ GIT_NO_LAZY_FETCH=1 git grep --cached -z -n -a --no-color --no-recurse-submodules -e '^#!' 2>/dev/null || [[ $? == 1 ]]; } \
+      | while IFS= read -r -d '' p && IFS= read -r -d '' k && IFS= read -r line; do
+          if [[ "$k" == 1 && "$line" =~ $re ]]; then printf '%s\n' "${p//$'\n'/$'\001'}"; fi
+        done)" || die "search failed"
+    unsearched="$(printf '%s\n' "$blobs" | while IFS= read -r p; do
+        p="${p#* }"
+        if [[ -n "$p" && ! -e "${p//$'\001'/$'\n'}" ]]; then printf '%s\n' "$p"; fi
+      done | awk 'FILENAME == ARGV[1] { sh[$0]; next }
+        /\.(sh|bash|py|pyi|js|jsx|mjs|cjs|ts|tsx|mts|cts)$/ || (!/\.go$/ && $0 in sh) { n++ }
+        END { if (n) print n }' <(printf '%s\n' "$shebang") -)" || die "search failed"
+    # git's "unable to read" for those blobs is dropped, as their files are named; anything else it says is kept
+    held="$({ { GIT_NO_LAZY_FETCH=1 "${grep[@]}" --cached -e "$w" 2>&1 >&3 || [[ $? == 1 ]]; } \
+      | awk 'FILENAME == ARGV[1] { if ($2 == "missing") gone["unable to read " $1]; next }
+          # a path with a newline spreads one message over several lines: kept or dropped whole
+          msg == "" && !/^error: \047/ { print; next }
+          { msg = msg (msg == "" ? "" : "\n") $0 }
+          match($0, /unable to read [0-9a-f]+$/) { if (!(substr($0, RSTART) in gone)) print msg; msg = "" }
+          END { if (msg != "") print msg }' <(printf '%s\n' "$missing") - >&2; } 3>&1 \
+      | tr '\n\0' '\001\n')" || held="$skipped"
+    held+=$'\n'"$(awk 'FILENAME == ARGV[1] { if ($2 == "missing") gone[$1]; next }
+      $1 in gone { print substr($0, index($0, " ") + 1) }' <(printf '%s\n' "$missing") <(printf '%s\n' "$blobs"))" || die "search failed"
+    skipped="$(awk 'FILENAME == ARGV[1] { held[$0]; next } $0 in held' <(printf '%s\n' "$held") <(printf '%s\n' "$skipped"))" \
+      || die "search failed"
+  fi
+  # read: safe, and in a language links.awk knows; every other file with a match is named
+  files="$(awk -F '\t' 'FILENAME == ARGV[1] { if ($2 == 0) known[$1]; next } $0 in known' "$MAP_DEFS" <(printf '%s\n' "$kept"))" || die "search failed"
+  notread="$(awk 'FILENAME == ARGV[1] { read[$0]; next }
+    $0 != "" && !(("./" $0) in read) {
+      if (++n <= 3) { p = $0; gsub(/[\001-\037\177]/, "?", p); out = out (n > 1 ? ", " : "") substr(p, 1, 80) } }
+    END { if (n) print "not read: " out (n > 3 ? " (+" n - 3 " files)" : "") }' \
+    <(printf '%s\n' "$files") <(printf '%s\n%s\n%s\n' "$raw" "$unread" "$skipped" | awk '!seen[$0]++'))" || die "search failed"
+  [[ -z "$files" ]] \
+    || rows="$(printf '%s\n' "$files" | tr '\n' '\0' | DYN= W="$w" xargs -0 awk -f "$MAP_LIB/links.awk" "$MAP_DEFS" | tr -d '\000')" \
+    || die "search failed"
+
+  if [[ -z "$rows" && $'\n'"$targets" != *$'\n'def$'\t'* ]]; then
+    godef="$(awk -F '\t' '$1 == "go" { print substr($2, 3) ":" $3; exit }' <<< "$targets")" || die "search failed"
+    [[ -z "$godef" ]] || die "$name is defined only in Go ($godef): map calls does not read Go"
+    die "no function called $name in Bash, Python or JS/TS files${notread:+; $notread} (exact case; try: strawhats map find $name)"
+  fi
+
+  # calls through a run-time value. This run reads whole files whatever the name, so files over 1,000,000 bytes are
+  # left out of it and counted. A failure keeps the callers, says so below and ends with a status that is not 0
+  dynfiles="$(awk -F '\t' '$2 == 0 { print $1 }' "$MAP_DEFS")" || die "search failed"
+  if [[ -n "$dynfiles" ]]; then
+    # one find per batch of paths, not one process per file; each path starts with "./", so none reads as an option
+    if big="$(printf '%s\n' "$dynfiles" | tr '\n' '\0' | xargs -0 sh -c 'find "$@" -prune -type f -size +1000000c' sh)"; then
+      oversize="$(printf '%s\n' "$big" | awk 'length { n++ } END { if (n) print n }')" || die "search failed"
+      dynfiles="$(awk 'FILENAME == ARGV[1] { big[$0]; next } !($0 in big)' <(printf '%s\n' "$big") <(printf '%s\n' "$dynfiles"))" \
+        || die "search failed"
+      [[ -z "$dynfiles" ]] \
+        || dyn="$(printf '%s\n' "$dynfiles" | tr '\n' '\0' | DYN=1 W= xargs -0 awk -f "$MAP_LIB/links.awk" "$MAP_DEFS" | tr -d '\000')" \
+        || { dyn=""; dynfail=1; }
+    else
+      dynfail=1
+    fi
+  fi
+  # order: rows that are not caps only; then files that hold or define the name, then a defining file's folder and its
+  # parents, then the rest; then path and line
+  [[ -z "$dyn" ]] || dyn="$(awk -F '\t' '
+    FILENAME == ARGV[1] { holds[$0]; next }
+    FILENAME == ARGV[2] { if ($1 == "def") { holds[$2]; d = $2; while (sub(/\/[^\/]*$/, "", d)) near[d] }; next }
+    $1 == "dyn" { d = $2; sub(/\/[^\/]*$/, "", d); print $6 "\t" ($2 in holds ? 0 : d in near ? 1 : 2) "\t" $0 }' \
+    <(printf '%s\n' "$files") <(printf '%s\n' "$targets") <(printf '%s\n' "$dyn") \
+    | sort -t $'\t' -k1,1n -k2,2n -k4,4 -k5,5n | cut -f3-)" || die "search failed"
+
+  # sorted before anything is printed: a failure here must not read as "none found"
+  callers="$(printf '%s\n' "$rows" | { grep '^caller' || [[ $? == 1 ]]; } | sort -t $'\t' -k2,2r -k3,3 -k4,4n)" \
+    || die "search failed"
+  callees="$(printf '%s\n' "$rows" | { grep '^callee' || [[ $? == 1 ]]; } | sort -t $'\t' -k2,2r -k3,3 -k6,6n)" \
+    || die "search failed"
+  skips="$(printf '%s\n' "$rows" | { grep '^skip' || [[ $? == 1 ]]; })" || die "search failed"
+
+  {
+    printf '%s\n' "$targets" "$callers" "$callees" "$skips" "$dyn"
+  } | NAME="$name" W="$w" NOTREAD="$notread" UNSEARCHED="$unsearched" OVERSIZE="$oversize" DYNFAIL="$dynfail" awk -F '\t' "$MAP_AWK"'
+    function path(p) { sub(/^\.\//, "", p); return p }
+    function counts(s, m) { return "(" s + 0 " sure, " m + 0 " maybe):" }
+    function more(n, what) { cuts = cuts (cuts == "" ? "" : ", ") n " more " what }
+    $1 == "def" { put("d", "defined: " path($2) ":" $3 " " cut($4, 80)); at[total["d"]] = path($2) ":" $3 }
+    $1 == "go" { if (ingo == "") ingo = path($2) ":" $3 }
+    $1 == "caller" {
+      put("c", $2 " " path($3) ":" $4 " in " $5 ($2 == "maybe" ? ": " $6 : ""))
+      if ($2 == "sure") csure++
+    }
+    $1 == "callee" {
+      t = path($3); put(t, $2 " " $4 " " path($5) " (line " $6 ")")
+      if ($2 == "sure") sure[t]++
+    }
+    $1 == "skip" { skip[$2] += $4 }
+    $1 == "dyn" { put("u", "  " path($2) ":" $3 " in " $4 ": " $5); ufile[total["u"]] = path($2) }
+    END {
+      print "calls: " ENVIRON["NAME"]
+      nd = total["d"] + 0
+      if (!nd) print "defined: not found in Bash, Python or JS/TS files" (ingo == "" ? "" : " (defined in Go: " ingo ")")
+      else if ((left = show("d", 1000)) > 0) more(left, "definitions")
+
+      nc = total["c"] + 0; nu = total["u"] + 0
+      if (!nc) print "callers: none found. This can miss some: calls by a name built at run time or held in a variable or attribute, a default import under another name, or files not read. Check before you change or delete it." (nu ? " See unresolved calls below." : "")
+      else {
+        print "callers " counts(csure, nc - csure)
+        if ((left = show("c", 4000)) > 0) {
+          s = csure - (nc - left); more(left, "callers (" (s > 0 ? s : 0) " sure)")
+        }
+      }
+
+      # calls through a value: no name to go by, so never sure or maybe. The cut ones are counted per file
+      if (nu) {
+        print "unresolved calls (" nu "), not known to call " ENVIRON["NAME"] "; calls through attributes and some other forms are not shown:"
+        if ((left = show("u", 1000)) > 0) {
+          for (j = nu - left + 1; j <= nu; j++) if (!(ufile[j] in per)) { per[ufile[j]] = 0; order[++nf] = ufile[j] }
+          for (j = nu - left + 1; j <= nu; j++) per[ufile[j]]++
+          line = ""
+          for (j = 1; j <= nf && j <= 8; j++) line = line (j > 1 ? ", " : "") cut(order[j], 80) " (" per[order[j]] ")"
+          for (; j <= nf; j++) other += per[order[j]]
+          if (nf > 8) line = line ", +" nf - 8 " files (" other ")"
+          print "  cut: " left " more in: " line
+        }
+      }
+
+      if (ENVIRON["DYNFAIL"] != "") print "unresolved calls could not be read: the search for them failed"
+      if (ENVIRON["OVERSIZE"] != "")
+        print "not searched for unresolved calls, over 1,000,000 bytes: " ENVIRON["OVERSIZE"] " Bash, Python or JS/TS files"
+      if (ENVIRON["UNSEARCHED"] != "")
+        print "not searched for unresolved calls, outside the sparse checkout: " ENVIRON["UNSEARCHED"] " Bash, Python or JS/TS files"
+
+      # one budget for every block; with several definitions the block headings spend it too
+      room = 2000
+      for (i = 1; i <= nd; i++) {
+        t = at[i]; n = total[t] + 0; s = sure[t] + 0
+        head = (nd > 1 ? "calls from " t : "calls") (n ? " " counts(s, n - s) : ": none found")
+        if (nd > 1) room -= length(head) + 1
+        if (room >= 0) print head
+        else unshown++
+        shown = 0
+        for (j = 1; j <= n && room >= 0; j++) {
+          room -= length(rows[t, j]) + 1
+          if (room >= 0) { print rows[t, j]; shown++ }
+        }
+        lost += n - shown; lsure += (s > shown ? s - shown : 0)
+      }
+      if (lost) more(lost, "calls (" lsure + 0 " sure)")
+      if (unshown) more(unshown, "calls headings")
+
+      if (skip["comment"]) left_out = skip["comment"] " in whole-line comments"
+      if (skip["variable"]) left_out = left_out (left_out == "" ? "" : ", ") skip["variable"] " shell variables"
+      if (left_out != "") left_out = "not listed: " left_out
+      if (ENVIRON["NOTREAD"] != "") left_out = left_out (left_out == "" ? "" : "; ") ENVIRON["NOTREAD"]
+      if (left_out != "") print left_out
+      if (cuts != "") {
+        q = ENVIRON["W"]; gsub(/\047/, "\047\\\\\047\047", q)
+        g = "git grep -nwFa"; e = " -e \047" q "\047 -- :/"
+        print "cut: " cuts "; see all with: " g e "; " g " --untracked" e
+      }
+    }' || die "search failed"
+  [[ -z "$dynfail" ]] || return 1
+}
+
 # ---------- writing ----------
 # note_clean <text>: sets CLEAN (single spaces), or ERR with the measured size
 note_clean() {
@@ -323,11 +552,18 @@ map_lock() {
 }
 
 map_note() {
-  local who line n=0 i=-1 errors=() paths=() starts=() texts=() reasons=()
+  local who line first="" wait="${STRAWHATS_NOTE_WAIT:-30}" rc=0 n=0 i=-1 errors=() paths=() starts=() texts=() reasons=()
   who="$(member "$1")"
   [[ ! -t 0 ]] || die "notes are read from stdin: strawhats map note $who <<'NOTES' ... NOTES"
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    n=$((n + 1)); line="${line%$'\r'}"
+  # an open stdin that nobody writes to would wait forever: only the first byte has a time limit
+  # read refuses a huge number and would then wait with no limit
+  [[ "$wait" =~ ^[1-9][0-9]{0,4}$ ]] || wait=30
+  IFS= read -r -d '' -N 1 -t "$wait" first || rc=$?
+  (( rc <= 128 )) || die "no notes on stdin after ${wait}s: strawhats map note $who <<'NOTES' ... NOTES"
+  # the first byte goes back in front of line 1; no child process reads stdin, so none outlives a killed call
+  [[ "$first" != $'\n' ]] || { n=1; first=""; }
+  while IFS= read -r line || [[ -n "$first$line" ]]; do
+    n=$((n + 1)); line="$first$line"; first=""; line="${line%$'\r'}"
     [[ ! "$line" =~ ^[[:space:]]*$ ]] || continue
     case "$line" in
       "file: "*) i=$((i + 1)); paths[i]="${line#file: }"; starts[i]=$n; texts[i]=""; reasons[i]="";;
@@ -408,16 +644,17 @@ cmd_map() {
   # Note text must never reach a child's environment (one string over 128 KB and no program starts). A name the
   # caller exported stays exported when assigned here, local or not, so un-export every name this file assigns
   set +a
-  export -n MAP_FORMAT MAP_LIMIT FIND_LIMIT CTL C1 MAP_LIB MAP_AWK MAP_COMMON MAP_MAIN MAP_DIR NOTES TOP \
+  export -n MAP_FORMAT MAP_LIMIT FIND_LIMIT CALLS_USAGE MAP_DEFS name all targets raw kept unread skipped held notread rows godef isfile grep callers callees skips dynfiles dyn big oversize dynfail top CTL C1 MAP_LIB MAP_AWK MAP_COMMON MAP_MAIN MAP_DIR NOTES TOP blobs missing wait shebang re unsearched \
     MAP_BAD MAP_SNAP FTOP FREL ERR CLEAN MAP_TMP MAP_LOCK abs base bytes common cur date dir epoch errors files \
     first found from hashes hit i ignored k line lines list lock n names notes now out p path paths piece \
     rc reason reasons rels scan seen starts state stop t tracked text texts w what who word d
-  unset CDPATH
+  unset CDPATH TMOUT
   map_ctx
   case "${1-}" in
     find) (( $# == 2 )) || die "usage: strawhats map find <word>"; map_find "$2";;
     note) (( $# == 2 )) || die "usage: strawhats map note <member>  (notes on stdin)"; map_note "$2";;
+    calls) (( $# == 2 )) || die "$CALLS_USAGE"; map_calls "$2";;
     *)    if (( $# == 0 )); then map_index
-          else (( $# == 1 )) || die "usage: strawhats map [<file> | find <word> | note <member>]"; map_file "$1"; fi;;
+          else (( $# == 1 )) || die "usage: strawhats map [<file> | find <word> | calls <function> | note <member>]"; map_file "$1"; fi;;
   esac
 }

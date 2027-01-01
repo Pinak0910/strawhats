@@ -568,3 +568,58 @@ map_cost() {
   echo "writing one 40-word note: ${#w} bytes"
   return "$rc"
 }
+
+# a stdin that is open and never written to must not hang the note call
+test_note_stdin_silent() {
+  new_repo; put a.sh; mkfifo "$R/../fifo.$BASHPID"
+  local f="$R/../fifo.$BASHPID"
+  exec 9<>"$f"
+  OUT="$(STRAWHATS_NOTE_WAIT=1 timeout 8 "$SH" map note usopp <&9 2>&1)"; RC=$?
+  exec 9>&-; rm -f "$f"
+  assert_rc 1; assert_has 'no notes on stdin after 1s'; assert_has "strawhats map note usopp <<'NOTES'"
+  [[ ! -e "$(notes_file)" ]] || fail "something was written"
+}
+test_note_stdin_slow_writer() {
+  new_repo; put a.sh
+  OUT="$({ printf 'file: a.sh\n'; sleep 2; printf 'note: kiwi\n'; } | STRAWHATS_NOTE_WAIT=1 "$SH" map note usopp 2>&1)"; RC=$?
+  assert_rc 0; shows current a.sh kiwi
+  put b.sh 'b() { :; }'    # a late start, within the wait
+  OUT="$({ sleep 2; printf 'file: b.sh\nnote: plum\n'; } | STRAWHATS_NOTE_WAIT=10 "$SH" map note usopp 2>&1)"; RC=$?
+  assert_rc 0; shows current b.sh plum
+}
+test_note_stdin_leaves_no_child() {
+  new_repo; put a.sh
+  local f="$R/../fifo2.$BASHPID" pid kids
+  mkfifo "$f"; exec 8<>"$f"; printf 'file: a.sh\n' >&8
+  "$SH" map note usopp <&8 >/dev/null 2>&1 & pid=$!
+  sleep 1
+  kids="$(ps -A -o ppid= -o comm= | awk -v p="$pid" '$1 == p { print $2 }')"
+  kill "$pid"; wait "$pid" || true; exec 8>&-; rm -f "$f"
+  [[ -z "$kids" ]] || fail "a child reads stdin: $kids"
+}
+# an exported TMOUT must not cut off a writer that pauses
+test_note_stdin_tmout() {
+  new_repo; put a.sh; put b.sh 'b() { :; }'
+  OUT="$({ printf 'file: a.sh\nnote: kiwi\n'; sleep 2; printf 'file: b.sh\nnote: plum\n'; } | TMOUT=1 "$SH" map note usopp 2>&1)"; RC=$?
+  assert_rc 0; shows current a.sh kiwi; shows current b.sh plum
+}
+# a wait that is no usable number means the default, not no limit and not a short one
+test_note_stdin_bad_wait() {
+  new_repo; put a.sh; put b.sh 'b() { :; }'
+  local w x=a
+  for w in abc 99999999999999999999; do
+    OUT="$({ sleep 2; printf 'file: %s.sh\nnote: kiwi %s\n' "$x" "$x"; } | STRAWHATS_NOTE_WAIT=$w "$SH" map note usopp 2>&1)"; RC=$?
+    assert_rc 0; assert_lacks 'invalid'; shows current "$x.sh" "kiwi $x"; x=b
+  done
+  local f="$R/../fifo3.$BASHPID"
+  mkfifo "$f"; exec 9<>"$f"
+  OUT="$(STRAWHATS_NOTE_WAIT=100000 timeout 40 "$SH" map note usopp <&9 2>&1)"; RC=$?
+  exec 9>&-; rm -f "$f"
+  assert_rc 1; assert_has 'no notes on stdin after 30s'
+}
+test_note_stdin_first_byte() {
+  new_repo; put a.sh
+  feed $'\n\nfile: a.sh\nnote: kiwi'; assert_rc 0; shows current a.sh kiwi
+  feed $'\n\nstray'; assert_rc 1; assert_has 'line 3:'
+  feed $'\xff'; assert_rc 1; assert_has 'line 1:'
+}

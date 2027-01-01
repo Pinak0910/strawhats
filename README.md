@@ -36,7 +36,7 @@ git clone <your-strawhats-repo-url> ~/strawhats
 strawhats doctor
 ```
 
-After pulling crew updates, re-run `install.sh`; otherwise the plugin cache (hooks, agents, skills) stays old. `strawhats doctor` compares only the hooks, so it can say ok while agents and skills are stale. After updating to 0.10.0, start a new session and confirm `~/.claude/plugins/installed_plugins.json` shows 0.10.0.
+After pulling crew updates, re-run `install.sh`; otherwise the plugin cache (hooks, agents, skills) stays old. `strawhats doctor` compares only the hooks, so it can say ok while agents and skills are stale. After updating to 0.11.0, start a new session and confirm `~/.claude/plugins/installed_plugins.json` shows 0.11.0.
 
 `install.sh` does four things:
 - records the clone as the crew home
@@ -232,6 +232,7 @@ What it cannot see: changes to git-ignored files, edits hidden with `git update-
 | `strawhats map` | Index of notes: `OLD` first, then current, then `gone` |
 | `strawhats map find <word>` | Matching function names and notes. The word is literal, 2-100 bytes, any case (ASCII letters only) |
 | `strawhats map note <member>` | Saves notes read from stdin |
+| `strawhats map calls <function>` | Who calls a function and what it calls, each link `sure` or `maybe` ([callers and callees](#callers-and-callees)) |
 
 ```bash
 strawhats map note franky <<'NOTES'
@@ -243,6 +244,7 @@ note: the corrected note
 NOTES
 ```
 
+- With a terminal on stdin, `map note` ends at once with a message. If stdin is open and nothing arrives, it gives up after 30 seconds (`STRAWHATS_NOTE_WAIT` changes the wait). Only the first byte is timed, so a slow writer is fine after it starts.
 - A path is absolute or relative to the current folder, and each checkout has its own version of a file. Give the file's absolute path in your worktree: `map <file>` and `noted:` show the absolute path of the file they read.
 - A note has at most 40 words and 400 bytes. One bad block and nothing is written; all problems are listed.
 - A file has one current note per version. A second one is refused unless the block has `replace:`, and the old row and the reason are kept. An `OLD` note needs no `replace:`.
@@ -259,6 +261,27 @@ The function list comes from simple patterns, so the code decides:
 
 - Missed: methods with a signature over several lines, functions as object values or class fields, non-ASCII names, names made at run time, functions wrapped in a call other than `React.memo`, `forwardRef` or `useCallback`, unnamed default exports, and other unusual layouts.
 - Wrongly listed: code inside heredocs, docstrings, block comments and template strings.
+
+### Callers and callees
+
+`strawhats map calls <function>` lists each caller (file, line, enclosing function) and which of the project's own functions it calls. It reads Bash, Python and JavaScript/TypeScript (JSX/TSX too), searches the worktree on each run and stores nothing. The crew runs it before changing a function's behaviour or signature.
+
+- `sure`: a plain call of a name defined once in that language, with nothing that casts doubt. Still not proof.
+- `maybe`: everything else, such as callbacks, aliases, strings, trailing comments, or several functions with the same name. Open each one. It lists too much on purpose.
+- `not listed:` counts matching lines left out: whole-line comments and shell variables.
+- `not read:` names files that were not searched: matching files in other languages (Go and docs included), and unreadable files, submodules, nested repositories and links leaving the repository. It also names matching files outside a sparse checkout and, in a partial clone, skipped files whose content was never fetched (matching or not; nothing is fetched).
+- `cut:` says how many lines did not fit, and prints a `git grep` command that shows all matches.
+
+After the callers, "unresolved calls" lists places that call through a run-time value, such as `"$cmd" args`, `source "$file"`, `getattr(obj, name)()`, `obj[key]()` or `self.table[k]()`, with file, line and enclosing function. It is not a list of callers: any of them may or may not run your function. A long list is cut, with a count per file.
+
+It does not list plain attribute calls (`self.f()`, `props.onChange?.(v)`), decorators, `Reflect` calls, or callables that are only passed on. When Bash, Python or JS/TS files are outside a sparse checkout, it says how many were not searched for these. On 54 installed TypeScript files, checked against a parser, it missed 0 of 69 places and 3 of 72 listed rows were extra. Few typed arrows were among those files, and the hand-check sample itself had no such calls. Files over 1,000,000 bytes are not searched for unresolved calls; they are counted instead.
+
+Limits, so "none found" never means unused:
+
+- Missed as callers: calls by a name built at run time or held in a variable or attribute, a default import under another name, an alias of an alias or one used in another file, files git ignores, and calls made inside functions the function list does not find.
+- Wrongly `sure` is possible: a Bash function named like an installed command outside POSIX and coreutils (`git`, `jq`), called where it is not loaded; a second definition that is not listed; names bound inside a string (`eval`, `exec`).
+- Go is not read: a Go file, or a name defined only in Go and mentioned nowhere else it can read, gets a message instead of a list.
+- The header of [`lib/links.awk`](lib/links.awk) lists the rest.
 
 ## Safety rails
 
@@ -305,7 +328,7 @@ memory/           starter journals (public; new lessons stay on your machine)
 playbooks/        per-task-type adjustments
 hooks/            Stop guard, guard-git (protected-branch push guard)
 bin/strawhats     CLI used by the crew and by you
-lib/              `strawhats map`: the command and the function scanner
+lib/              `strawhats map`: the command, the function scanner and the call reader
 strawhats.modules  module map read by `strawhats affected`
 install.sh        one-command setup
 ```

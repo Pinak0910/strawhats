@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.0
+- Added: `strawhats map calls <function>` lists who calls a function and what it calls, each link `sure` or `maybe` (Bash, Python, JavaScript/TypeScript; not Go). Re-run `install.sh` after updating, or the old agents and skills stay cached.
+- Changed: members run it before changing a function's behaviour or signature.
+- Added: `map calls` lists unresolved calls (through a run-time value) apart from callers, names sparse-checkout matches under `not read:` and counts the files there not searched for unresolved calls. `map note` no longer waits forever on a silent stdin (30 seconds).
+
 ## 0.10.0
 - Added: `strawhats map`, the crew's code memory. `map <file>` prints a file's functions with line numbers and a crewmate's note; `map` lists the notes, `map find <word>` searches function names and notes, and `map note <member>` saves notes. Re-run `install.sh` after updating, or the old agents and skills stay cached.
 - Changed: members look at the map before reading a large file, and update notes before handing over.
