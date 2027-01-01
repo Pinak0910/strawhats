@@ -274,7 +274,7 @@ The function list comes from simple patterns, so the code decides:
 
 After the callers, "unresolved calls" lists places that call through a run-time value, such as `"$cmd" args`, `source "$file"`, `getattr(obj, name)()`, `obj[key]()` or `self.table[k]()`, with file, line and enclosing function. It is not a list of callers: any of them may or may not run your function. A long list is cut, with a count per file.
 
-It does not list plain attribute calls (`self.f()`, `props.onChange?.(v)`), decorators, `Reflect` calls, or callables that are only passed on. When Bash, Python or JS/TS files are outside a sparse checkout, it says how many were not searched for these. How well it finds them was not measured for TypeScript: the hand-check sample had no such calls.
+It does not list plain attribute calls (`self.f()`, `props.onChange?.(v)`), decorators, `Reflect` calls, or callables that are only passed on. When Bash, Python or JS/TS files are outside a sparse checkout, it says how many were not searched for these. On 54 installed TypeScript files, checked against a parser, it missed 0 of 69 places and 3 of 72 listed rows were extra. Few typed arrows were among those files, and the hand-check sample itself had no such calls. Files over 1,000,000 bytes are not searched for unresolved calls; they are counted instead.
 
 Limits, so "none found" never means unused:
 

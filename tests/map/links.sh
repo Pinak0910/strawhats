@@ -1114,6 +1114,9 @@ test_links_dyn_ts_return_type_look_alikes() {
   links_dir
   cat > a.ts <<'TS'
 const a = x ? (b) : c => d
+const a2 = x ? (b) : c => b()
+const t1 = y ? z => (bar(z)) : w => bar(w)
+const t2 = y ? async (z) => (baz(z)) : w => baz(w)
 const e = x ? (f): T => g : h
 const i = x ? -(j) : k => l
 const m = { key: (n), other: o => p }
@@ -1145,6 +1148,41 @@ const s = i < j, k = l > m; k() //Y
 TS
   dyn "" ./a.ts
   marked b.ts
+}
+
+# a line over 1,000 bytes has no row of its own, but what it opens is followed
+test_links_dyn_long_line_opens_a_string() {
+  links_dir
+  local pad; pad="$(printf '%01000d' 0)"
+  printf 'usage="%s\nmore"\n"$cmd" x\n' "$pad" > a.sh
+  printf 's = """%s\n"""\ndef go(f):\n    f()\n' "$pad" > a.py
+  printf 'const s = `%s\n`;\nfunction go(f) { f() }\n' "$pad" > a.js
+  printf '"$cmd" %s\n' "$pad" > b.sh
+  dyn "a.sh:3" ./a.sh
+  dyn "a.py:4" ./a.py
+  dyn "a.js:3" ./a.js
+  dyn "" ./b.sh
+}
+
+test_links_dyn_py_lambda_ends_with_its_line() {
+  links_dir
+  cat > a.py <<'PY'
+key = lambda p: p.name
+def apply(hook):
+    hook() #Y
+run = sorted(x, key=lambda cb:
+             cb()) #Y
+PY
+  marked a.py
+}
+
+test_links_dyn_sh_named_descriptor() {
+  links_dir
+  cat > a.sh <<'SH'
+{fd}>x "$a" #Y
+exec {out}<in; {fd}>&2 "$b" #Y
+SH
+  marked a.sh
 }
 
 # source and "." run the file named at run time
