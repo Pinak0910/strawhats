@@ -34,7 +34,9 @@
 # Python and JS/TS: a value imported from another module, a name imported from require("x").same, a name also
 # defined by def, function or class in the same scope, a "match ... case" capture, "(" on another line than its
 # callee, tagged templates, a field inside an f-string that runs over lines, and code behind a quote or "/" in JSX
-# text or a regular expression that the reader takes wrongly; every line over 1,000 bytes.
+# text or a regular expression that the reader takes wrongly; the calls on a line over 1,000 bytes.
+# TypeScript: in "c ? (cb: F): void => cb() : null", and in "c ? x => (cb): void => cb() : null", the typed arrow is
+# not read as a function.
 # Listed although the name may say what runs: a module-level alias or factory result (get_ident = _thread.get_ident).
 
 # ---------- small helpers ----------
@@ -74,7 +76,8 @@ function key_of(name, lang) {
 
 # ---------- what is quoted: one reader per language, state carried from line to line in st[1..top] ----------
 function push(x) { st[++top] = x }
-function unsafe(a, b) { if (b >= a) Q[ln] = Q[ln] a " " b ";" }
+# past column 1,000 nothing is recorded: such a line is read only for what it leaves open
+function unsafe(a, b) { if (b >= a && a <= 1001) Q[ln] = Q[ln] a " " b ";" }
 function quoted(i, p,   n, k, r, x) {
   n = split(Q[i], r, ";")
   for (k = 1; k < n; k++) { split(r[k], x, " "); if (p >= x[1] + 0 && p <= x[2] + 0) return 1 }
@@ -157,7 +160,7 @@ function read_js(s,   i, n, c, two, t, q, before, cls) {
       else if (two == "${") { push("c"); i++; if (DYN) { unsafe(open, i); open = 0 } }
     }
     else if (two == "//") { unsafe(i, n); break }
-    else if (two == "/*") { if (!open) open = i; push("b"); blockls = (ltrim(substr(s, 1, i - 1)) == ""); i++ }
+    else if (two == "/*") { if (!open) open = i; push("b"); blockls = i <= 1001 && ltrim(substr(s, 1, i - 1)) == ""; i++ }
     else if (c == "`") { if (!open) open = i; push("t") }
     else if (c == "\"" || c == "'") {
       q = i
@@ -165,7 +168,7 @@ function read_js(s,   i, n, c, two, t, q, before, cls) {
       if (DYN && i == n + 1) i = q; else unsafe(q, i)
     }
     else if (c == "/") {    # a regular expression, if a value may start here
-      before = rtrim(substr(s, 1, i - 1))
+      before = rtrim(substr(s, i > 1001 ? i - 1000 : 1, i > 1001 ? 1000 : i - 1))
       if (before == "" || before ~ /[(=,:\[!&|?{;]$/ || before ~ /(^|[^A-Za-z0-9_$.])return$/) {
         q = i; cls = 0
         for (i++; i <= n; i++) {
@@ -211,7 +214,8 @@ function read_file(   i, s, t, pending, cur) {
       com[i] = 0; continue
     }
     cur = nh
-    if (length(s) <= 1000) {
+    # a long Python or JS line is read only if it can leave something open: busybox awk is slow over one
+    if (length(s) <= 1000 || DYN && (lang == "sh" || top || s ~ (lang == "py" ? "\"\"\"|'''|[\\\\]$" : "`|/[*]"))) {
       if (lang == "sh") read_sh(s); else if (lang == "py") read_py(s); else read_js(s)
     }
     com[i] = comment_line(i)
@@ -700,7 +704,7 @@ function links_file(   i, d, k, s, p, key, name, m, at, best, c, use, text, insi
 # ---------- DYN=1: where calls through a run-time value are (not who they call) ----------
 # Out: dyn TAB path TAB line TAB enclosing TAB text TAB caps; caps is 1 when every reason on the line is a Bash
 # variable named in capitals (usually a program path).
-function dyn_hit(line, caps) { HIT[line] = 1; if (!caps) NOCAPS[line] = 1 }
+function dyn_hit(line, caps) { if (line in LONG) return; HIT[line] = 1; if (!caps) NOCAPS[line] = 1 }
 
 # --- Bash: a small lexer. Every command position holds a command word; a word holding an expansion is a row. ---
 # frames: C top, S $(, P (, B `, K case (all code); D " , Q ' , E $' , V ${ , M (( , T [[ , A =(
@@ -719,7 +723,7 @@ function sh_reset(f) { WON[f] = 0; WR[f] = ""; WX[f] = 0; WSL[f] = 0; WNC[f] = 0
 function sh_add(s,   f) {
   f = CF[fd]
   if (!WON[f]) { WON[f] = 1; WL[f] = ln }
-  if (length(WR[f]) < 4000 || MODE[f] == "eval" || MODE[f] == "trap" || MODE[f] == "code") WR[f] = WR[f] s
+  if (length(WR[f]) < 4000 || !(ln in LONG) && (MODE[f] == "eval" || MODE[f] == "trap" || MODE[f] == "code")) WR[f] = WR[f] s
 }
 # the "$" at s[i]: note the expansion on the current word, open its frame, return the last position used
 function sh_dollar(s, i,   c, f, name, rest) {
@@ -728,13 +732,13 @@ function sh_dollar(s, i,   c, f, name, rest) {
   if (c == "(") { sh_add("$()"); WX[f] = 1; WNC[f] = 1; sh_push("S"); return i + 1 }
   if (c == "{") {
     sh_add("${"); WX[f] = 1
-    rest = substr(s, i + 2); sub(/^[#!]/, "", rest); match(rest, /^[A-Za-z0-9_]*/)
+    rest = substr(s, i + 2, 200); sub(/^[#!]/, "", rest); match(rest, /^[A-Za-z0-9_]*/)
     if (substr(rest, 1, RLENGTH) !~ /^[A-Z_][A-Z0-9_]*$/) WNC[f] = 1
     sh_push("V"); return i + 1
   }
   if (c == "'") { sh_add("$'"); sh_push("E"); return i + 1 }
   if (c ~ /[A-Za-z_]/) {
-    match(substr(s, i + 1), /^[A-Za-z0-9_]+/); name = substr(s, i + 1, RLENGTH)
+    match(substr(s, i + 1, 200), /^[A-Za-z0-9_]+/); name = substr(s, i + 1, RLENGTH)
     sh_add("$" name); WX[f] = 1
     if (name !~ /^[A-Z_][A-Z0-9_]*$/) WNC[f] = 1
     return i + RLENGTH
@@ -846,7 +850,7 @@ function sh_line(s,   i, n, c, t, two, f, j, cont, rest, word, dash, k, x, found
   for (i = 1; i <= n; i++) {
     c = substr(s, i, 1); two = substr(s, i, 2); t = FT[fd]; f = CF[fd]
     if (t == "Q") {    # all up to the closing quote at once
-      rest = substr(s, i); k = index(rest, "'"); if (k) rest = substr(rest, 1, k)
+      rest = substr(s, i, 200); k = index(rest, "'"); if (k) rest = substr(rest, 1, k)
       sh_add(rest); if (index(rest, "/")) WSL[f] = 1
       if (k) fd--
       i += length(rest) - 1; continue
@@ -907,7 +911,7 @@ function sh_line(s,   i, n, c, t, two, f, j, cont, rest, word, dash, k, x, found
       if (WON[f] && WR[f] ~ /=$/) { sh_add("()"); sh_push("A") }
       else if (WON[f] && WR[f] ~ /[@?*+!]$/ && WR[f] !~ /^!$/) { sh_add(c); EG[f]++ }
       else {
-        match(substr(s, i + 1), /^[ \t]*/)
+        match(substr(s, i + 1, 200), /^[ \t]*/)
         if (substr(s, i + 1 + RLENGTH, 1) == ")") { sh_word(); CP[f] = 1; MODE[f] = ""; i += 1 + RLENGTH }
         else if (two == "((" && (CP[f] || MODE[f] == "for")) { sh_word(); sh_push("M"); i++ }
         else if (t == "K" && KPAT[f] && !WON[f]) continue
@@ -924,12 +928,12 @@ function sh_line(s,   i, n, c, t, two, f, j, cont, rest, word, dash, k, x, found
       else { CP[f] = 1; MODE[f] = "" }
     }
     else if (c == "<" || c == ">") {
-      if (WON[f] && WR[f] ~ /^[0-9]+$/) sh_reset(f); else sh_word()
+      if (WON[f] && WR[f] ~ /^([0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})$/) sh_reset(f); else sh_word()
       if (substr(s, i + 1, 1) == "(") { sh_add("<()"); sh_push("P"); i++ }
       else if (substr(s, i, 3) == "<<<") { SKIPW[f] = 1; i += 2 }
       else if (two == "<<") {
         i++
-        rest = substr(s, i + 1); dash = sub(/^-/, "", rest); k = length(rest); rest = ltrim(rest)
+        rest = substr(s, i + 1, 200); dash = sub(/^-/, "", rest); k = length(rest); rest = ltrim(rest)
         word = heredoc_word(rest)
         if (word != "") {
           found = 0
@@ -941,7 +945,7 @@ function sh_line(s,   i, n, c, t, two, f, j, cont, rest, word, dash, k, x, found
       else { if (two == ">>" || two == ">&" || two == "<&" || two == "<>" || two == ">|") i++; SKIPW[f] = 1 }
     }
     else {
-      match(substr(s, i), /^[A-Za-z0-9_.,:=+-]+/)
+      match(substr(s, i, 200), /^[A-Za-z0-9_.,:=+-]+/)
       if (RLENGTH > 0) { sh_add(substr(s, i, RLENGTH)); i += RLENGTH - 1 }
       else { sh_add(c); if (c == "/") WSL[f] = 1 }
     }
@@ -960,13 +964,13 @@ function dyn_sh(   i, s, pending, j, m, part, k, t) {
     s = L[i]; ln = i
     ms[i] = pending <= nh || index("DQEAMT", FT[fd]) > 0    # for spans: the line starts inside quotes or a heredoc
     if (pending <= nh) { t = s; if (hdash[pending]) sub(/^\t+/, "", t); if (t == here[pending]) pending++; continue }
-    if (length(s) <= 1000) sh_line(s)
+    sh_line(s)
   }
   # the code carried by trap and -c, each read afresh; it may carry more
   for (j = 1; j <= njob; j++) {
     m = split(JOB[j], part, "\n"); n_lines = 0
     sh_start()
-    for (k = 1; k <= m; k++) { ln = JLINE[j] + k - 1; if (length(part[k]) <= 1000) sh_line(part[k]) }
+    for (k = 1; k <= m; k++) { ln = JLINE[j] + k - 1; sh_line(part[k]) }
   }
 }
 
@@ -1123,7 +1127,13 @@ function bind_list(a, b, s, pattern,   k, want, t, typed) {
   }
 }
 
-function py_scopes(   k, j, e, depth, t, cur, top_, ind, stk, sind, start, a, x, s) {
+function py_scopes(   k, j, e, b, depth, t, cur, top_, ind, stk, sind, start, a, x, s) {
+  split("", INB); b = 0    # how many brackets stand around each token
+  for (k = 1; k <= nt; k++) {
+    if ((T[k] == ")" || T[k] == "]" || T[k] == "}") && (k in MT)) b--
+    INB[k] = b
+    if ((T[k] == "(" || T[k] == "[" || T[k] == "{") && (k in MT)) b++
+  }
   cur = 0; top_ = 0; depth = 0
   for (k = 1; k <= nt; k++) {
     t = T[k]
@@ -1163,7 +1173,8 @@ function py_scopes(   k, j, e, depth, t, cur, top_, ind, stk, sind, start, a, x,
     else if (t == ":=" && name_tok(T[k - 1])) SET[SC[k], T[k - 1]] = 1
     else if (t == "lambda") {
       for (j = k + 1; j <= nt && T[j] != ":"; j++) if ((T[j] == "(" || T[j] == "[" || T[j] == "{") && (j in MT)) j = MT[j]
-      for (e = j + 1; e <= nt && !(TF[e] && TL[e] > TL[j] + 3); e++) {
+      # outside brackets the body ends with its logical line
+      for (e = j + 1; e <= nt && !(TF[e] && (TL[e] > TL[j] + 3 || !INB[k] && T[e - 1] != "\\")); e++) {
         if ((T[e] == "(" || T[e] == "[" || T[e] == "{") && (e in MT)) e = MT[e]
         else if (T[e] ~ /^(\)|\]|\}|,)$/) break
       }
@@ -1227,6 +1238,11 @@ function js_body(k,   c, p, j, m, named) {
   if (T[c + 1] != ":") return 0
   # an arrow with a return type; after "?" or any other operator the ":" is a ternary's
   if (!named && p !~ /^(return|=|\(|,|:|\[|\{|=>|\|\|=|&&=|\?\?=)$/) return 0
+  if (p == "=>") {    # "c ? x => (v) : y => w": the arrow before is a ternary's branch, so its ":" is too
+    j = T[k - 2] == ")" && ((k - 2) in MT) ? MT[k - 2] : k - 2
+    if (T[j - 1] == "async") j--
+    if (T[j - 1] == "?") return 0
+  }
   for (j = c + 2; j <= nt && j < c + 80; j++) {
     if (T[j] == "=>") return j + 1
     if (T[j] == "{") { if (T[j - 1] !~ /^(:|\||&|<|,)$/) return named ? j : 0; if (j in MT) j = MT[j] }
@@ -1428,7 +1444,8 @@ function dyn_pj(   k) {
 function dyn_file(   i, any, re, d, top, open_) {
   split("", ms)
   if (!(path in LANG)) return
-  lang = LANG[path]; split("", HIT); split("", NOCAPS)
+  lang = LANG[path]; split("", HIT); split("", NOCAPS); split("", LONG)
+  for (i = 1; i <= n; i++) if (length(L[i]) > 1000) LONG[i] = 1
   # a file with none of these can hold no row
   re = lang == "sh" ? "[$`]" : lang == "js" ? "[(]|new " : "[(]"
   for (i = 1; i <= n && !any; i++) if (L[i] ~ re) any = 1
