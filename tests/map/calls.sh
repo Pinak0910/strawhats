@@ -296,13 +296,39 @@ AWK
   calls_repo; echo greet > b.sh
   DYN=9 calls greet; assert_rc 0; assert_has 'maybe b.sh:1 '
 }
-# a failed second run is never "no unresolved calls"
+# files over 1,000,000 bytes are left out of the second run only, and counted, also when there is no section
+test_calls_unresolved_size_limit() {
+  calls_repo; mkdir 'a b'
+  cat > "$STUB/lib/links.awk" <<'AWK'
+BEGIN { OFS = "\t" }
+FILENAME == ARGV[1] { next }
+ENVIRON["DYN"] != "" { if (FNR == 1) print "dyn", FILENAME, 1, "(top level)", "x", 0; next }
+index($0, ENVIRON["W"]) { print "caller", "maybe", FILENAME, FNR, "(top level)", $0 }
+AWK
+  sized() { { echo greet; head -c $(( $2 - 7 )) /dev/zero | tr '\0' '#'; echo; } > "$1"; }
+  sized 'a b/under.sh' 1000000; sized ./-over.sh 1000001
+  calls greet; assert_rc 0
+  local line='not searched for unresolved calls, over 1,000,000 bytes: 1 Bash, Python or JS/TS files'
+  assert_has "$line"; assert_has 'unresolved calls (2)'
+  assert_has '  a b/under.sh:1 '; assert_lacks '  -over.sh:1 in'
+  assert_has 'maybe -over.sh:1 '; assert_has 'maybe a b/under.sh:1 '
+  # the count stands when no section does
+  rm 'a b/under.sh'; sized a.sh 1000001
+  calls greet; assert_rc 0; assert_lacks 'unresolved calls ('
+  assert_has 'not searched for unresolved calls, over 1,000,000 bytes: 2 Bash, Python or JS/TS files'
+}
+# a failed second run is never "no unresolved calls": the callers stay, a line says so and the status is not 0
 test_calls_unresolved_failed_run() {
   calls_repo
   cat > "$STUB/lib/links.awk" <<'AWK'
-BEGIN { if (ENVIRON["DYN"] != "") exit 3 }
+BEGIN { if (ENVIRON["DYN"] != "") exit 3; f = ENVIRON["STUB_ROWS"]; if (f != "") while ((getline l < f) > 0) print l }
 AWK
-  calls greet; assert_rc 1; assert_has 'search failed'; assert_lacks 'callers'
+  local failed='unresolved calls could not be read: the search for them failed'
+  calls greet; assert_rc 1; assert_has "$NONE_WARNING"; assert_has "$failed"; assert_has 'calls: none found'
+  assert_lacks 'See unresolved'; assert_lacks 'unresolved calls ('
+  stub_rows 'caller|maybe|./b.sh|1|(top level)|greet'; echo greet > b.sh
+  calls greet; assert_rc 1; assert_has 'maybe b.sh:1 '; assert_has "$failed"
+  unset STUB_ROWS
   calls_repo; dyn_rows 'dyn|./z.sh|4|f|"$c"|0'
   local f
   for f in 'sort|*-k5,5n*' 'awk|*near*'; do

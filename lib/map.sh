@@ -308,7 +308,7 @@ map_find() {
 # run (DYN=1) reads every known file for calls through a run-time value, which no name search can find.
 # Limits: callers 4,000 bytes, calls 2,000, definitions and unresolved calls 1,000; sure sorts first, so maybe is cut first
 map_calls() {
-  local name="${1#class }" w all found targets raw kept files unread skipped held blobs missing notread rows="" shebang re unsearched="" p k line godef isfile="" callers callees skips dynfiles dyn=""
+  local name="${1#class }" w all found targets raw kept files unread skipped held blobs missing notread rows="" shebang re unsearched="" p k line godef isfile="" callers callees skips dynfiles dyn="" big="" oversize="" dynfail=""
   [[ -n "$name" ]] && (( ${#name} <= 100 )) && ! has_ctl "$name" || die "$CALLS_USAGE"
   [[ "$name" != *.go ]] || die "map calls does not read Go: give a function name, not a file"
   # asked before leaving the caller's folder; refused below only when no function has the name
@@ -396,11 +396,22 @@ map_calls() {
     die "no function called $name in Bash, Python or JS/TS files${notread:+; $notread} (exact case; try: strawhats map find $name)"
   fi
 
-  # calls through a run-time value. A failure here must not read as "no unresolved calls"
+  # calls through a run-time value. This run reads whole files whatever the name, so files over 1,000,000 bytes are
+  # left out of it and counted. A failure keeps the callers, says so below and ends with a status that is not 0
   dynfiles="$(awk -F '\t' '$2 == 0 { print $1 }' "$MAP_DEFS")" || die "search failed"
-  [[ -z "$dynfiles" ]] \
-    || dyn="$(printf '%s\n' "$dynfiles" | tr '\n' '\0' | DYN=1 W= xargs -0 awk -f "$MAP_LIB/links.awk" "$MAP_DEFS" | tr -d '\000')" \
-    || die "search failed"
+  if [[ -n "$dynfiles" ]]; then
+    # one find per batch of paths, not one process per file; each path starts with "./", so none reads as an option
+    if big="$(printf '%s\n' "$dynfiles" | tr '\n' '\0' | xargs -0 sh -c 'find "$@" -prune -type f -size +1000000c' sh)"; then
+      oversize="$(printf '%s\n' "$big" | awk 'length { n++ } END { if (n) print n }')" || die "search failed"
+      dynfiles="$(awk 'FILENAME == ARGV[1] { big[$0]; next } !($0 in big)' <(printf '%s\n' "$big") <(printf '%s\n' "$dynfiles"))" \
+        || die "search failed"
+      [[ -z "$dynfiles" ]] \
+        || dyn="$(printf '%s\n' "$dynfiles" | tr '\n' '\0' | DYN=1 W= xargs -0 awk -f "$MAP_LIB/links.awk" "$MAP_DEFS" | tr -d '\000')" \
+        || { dyn=""; dynfail=1; }
+    else
+      dynfail=1
+    fi
+  fi
   # order: rows that are not caps only; then files that hold or define the name, then a defining file's folder and its
   # parents, then the rest; then path and line
   [[ -z "$dyn" ]] || dyn="$(awk -F '\t' '
@@ -419,7 +430,7 @@ map_calls() {
 
   {
     printf '%s\n' "$targets" "$callers" "$callees" "$skips" "$dyn"
-  } | NAME="$name" W="$w" NOTREAD="$notread" UNSEARCHED="$unsearched" awk -F '\t' "$MAP_AWK"'
+  } | NAME="$name" W="$w" NOTREAD="$notread" UNSEARCHED="$unsearched" OVERSIZE="$oversize" DYNFAIL="$dynfail" awk -F '\t' "$MAP_AWK"'
     function path(p) { sub(/^\.\//, "", p); return p }
     function counts(s, m) { return "(" s + 0 " sure, " m + 0 " maybe):" }
     function more(n, what) { cuts = cuts (cuts == "" ? "" : ", ") n " more " what }
@@ -464,6 +475,9 @@ map_calls() {
         }
       }
 
+      if (ENVIRON["DYNFAIL"] != "") print "unresolved calls could not be read: the search for them failed"
+      if (ENVIRON["OVERSIZE"] != "")
+        print "not searched for unresolved calls, over 1,000,000 bytes: " ENVIRON["OVERSIZE"] " Bash, Python or JS/TS files"
       if (ENVIRON["UNSEARCHED"] != "")
         print "not searched for unresolved calls, outside the sparse checkout: " ENVIRON["UNSEARCHED"] " Bash, Python or JS/TS files"
 
@@ -496,6 +510,7 @@ map_calls() {
         print "cut: " cuts "; see all with: " g e "; " g " --untracked" e
       }
     }' || die "search failed"
+  [[ -z "$dynfail" ]] || return 1
 }
 
 # ---------- writing ----------
@@ -629,7 +644,7 @@ cmd_map() {
   # Note text must never reach a child's environment (one string over 128 KB and no program starts). A name the
   # caller exported stays exported when assigned here, local or not, so un-export every name this file assigns
   set +a
-  export -n MAP_FORMAT MAP_LIMIT FIND_LIMIT CALLS_USAGE MAP_DEFS name all targets raw kept unread skipped held notread rows godef isfile grep callers callees skips dynfiles dyn top CTL C1 MAP_LIB MAP_AWK MAP_COMMON MAP_MAIN MAP_DIR NOTES TOP blobs missing wait shebang re unsearched \
+  export -n MAP_FORMAT MAP_LIMIT FIND_LIMIT CALLS_USAGE MAP_DEFS name all targets raw kept unread skipped held notread rows godef isfile grep callers callees skips dynfiles dyn big oversize dynfail top CTL C1 MAP_LIB MAP_AWK MAP_COMMON MAP_MAIN MAP_DIR NOTES TOP blobs missing wait shebang re unsearched \
     MAP_BAD MAP_SNAP FTOP FREL ERR CLEAN MAP_TMP MAP_LOCK abs base bytes common cur date dir epoch errors files \
     first found from hashes hit i ignored k line lines list lock n names notes now out p path paths piece \
     rc reason reasons rels scan seen starts state stop t tracked text texts w what who word d
