@@ -244,7 +244,7 @@ note: the corrected note
 NOTES
 ```
 
-- If nothing arrives on stdin, `map note` gives up after 30 seconds (`STRAWHATS_NOTE_WAIT` changes the wait). Only the first byte is timed, so a slow writer is fine after it starts.
+- With a terminal on stdin, `map note` ends at once with a message. If stdin is open and nothing arrives, it gives up after 30 seconds (`STRAWHATS_NOTE_WAIT` changes the wait). Only the first byte is timed, so a slow writer is fine after it starts.
 - A path is absolute or relative to the current folder, and each checkout has its own version of a file. Give the file's absolute path in your worktree: `map <file>` and `noted:` show the absolute path of the file they read.
 - A note has at most 40 words and 400 bytes. One bad block and nothing is written; all problems are listed.
 - A file has one current note per version. A second one is refused unless the block has `replace:`, and the old row and the reason are kept. An `OLD` note needs no `replace:`.
@@ -269,10 +269,12 @@ The function list comes from simple patterns, so the code decides:
 - `sure`: a plain call of a name defined once in that language, with nothing that casts doubt. Still not proof.
 - `maybe`: everything else, such as callbacks, aliases, strings, trailing comments, or several functions with the same name. Open each one. It lists too much on purpose.
 - `not listed:` counts matching lines left out: whole-line comments and shell variables.
-- `not read:` names files that were not searched: matching files in other languages (Go and docs included), and unreadable files, submodules, nested repositories and links leaving the repository. It also names matching files outside a sparse checkout.
+- `not read:` names files that were not searched: matching files in other languages (Go and docs included), and unreadable files, submodules, nested repositories and links leaving the repository. It also names matching files outside a sparse checkout and, in a partial clone, skipped files whose content was never fetched (matching or not; nothing is fetched).
 - `cut:` says how many lines did not fit, and prints a `git grep` command that shows all matches.
 
-After the callers, "unresolved calls" lists places that call through a run-time value, such as `"$cmd" args`, `getattr(obj, name)()` or `obj[key]()`, with file, line and enclosing function. It is not a list of callers: any of them may or may not run your function. It does not show calls through a value held in an attribute, decorators, or callables that are only passed on. A long list is cut, with a count per file. Files outside a sparse checkout are not searched for these; their count is given.
+After the callers, "unresolved calls" lists places that call through a run-time value, such as `"$cmd" args`, `source "$file"`, `getattr(obj, name)()`, `obj[key]()` or `self.table[k]()`, with file, line and enclosing function. It is not a list of callers: any of them may or may not run your function. A long list is cut, with a count per file.
+
+It does not list plain attribute calls (`self.f()`, `props.onChange?.(v)`), decorators, `Reflect` calls, or callables that are only passed on. When Bash, Python or JS/TS files are outside a sparse checkout, it says how many were not searched for these. How well it finds them was not measured for TypeScript: the hand-check sample had no such calls.
 
 Limits, so "none found" never means unused:
 
