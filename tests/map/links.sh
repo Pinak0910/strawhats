@@ -854,8 +854,13 @@ $heredoc
 EOF
 timeout "$secs" sleep 1
 sudo -u "$user" true
-source "$lib"
-. "$lib"
+source lib.sh "$x"
+source "$DIR/env.sh" "$1"
+. /etc/env "$@"
+source /x/sh "$a"
+coproc cat "$file"
+coproc tee -a "$log"
+coproc W { cat "$file"; }
 bash "$script" "$@"
 trap 'rm -f "$tmp"' EXIT
 trap - INT
@@ -1070,6 +1075,96 @@ JS
 }
 
 # the row itself: fields, caps, the enclosing name; long lines and comments give nothing
+# source and "." run the file named at run time
+test_links_dyn_sh_source() {
+  links_dir
+  cat > a.sh <<'SH'
+source "$lib" #Y
+. "$f" x #Y
+[[ -r $f ]] && . "$f" #Y
+command source "$f" #Y
+builtin . "$f" #Y
+source -p "$dirs" name
+source "$@" #Y
+SH
+  marked a.sh
+}
+
+# "coproc NAME" before a compound command; a very long quoted word hides no later row
+test_links_dyn_sh_coproc_long() {
+  links_dir
+  cat > a.sh <<'SH'
+coproc "$h" #Y
+coproc NAME { "$h"; } #Y
+coproc NAME while "$h"; do :; done #Y
+coproc { "$h"; } #Y
+coproc NAME ( "$h" ) #Y
+SH
+  marked a.sh
+  { echo "awk '"; for i in {1..200}; do printf '{ print $%s } # %040d\n' "$i" 0; done; echo "' x"; echo '"$y" #Y'
+    echo "trap '"; for i in {1..200}; do printf 'true %040d\n' 0; done; echo '"$hook" #Y'; echo "' EXIT"
+    printf 'eval "'; printf '%0900d\n' 0 0 0 0 0; echo '$late" #Y'; } > b.sh
+  dyn "b.sh:203 b.sh:405 b.sh:407" ./b.sh
+}
+
+# names bound by a target that spans lines, by "with ... as (a, b)"; an empty key names nothing
+test_links_dyn_py_bindings() {
+  links_dir
+  cat > a.py <<'PY'
+def run(q, H, self):
+    while q:
+        (time, action,
+         kwargs) = q[0]
+        action() #Y
+        kwargs() #Y
+    [first,
+     second] = q
+    second() #Y
+    with H as (write, enc):
+        write(1) #Y
+        enc() #Y
+    with H as [one, two]:
+        two() #Y
+    self.get_handlers[''](q) #Y
+    self.get_handlers['text/plain'](q)
+    self.get_handlers["run"](q)
+    self.table[q](1) #Y
+    with H as (self.attr, H[0]):
+        attr()
+PY
+  marked a.py
+}
+
+# "new" without call brackets
+test_links_dyn_js_new() {
+  links_dir
+  cat > a.js <<'JS'
+function make(Ctor, A, B, table, k, x) {
+  new Ctor; //Y
+  const a = new (A || B) //Y
+  const b = new Ctor //Y
+  const c = new table[k]; //Y
+  const d = new (A || B)(x) //Y
+  new Date;
+  new x.Thing;
+  new table["Date"];
+  new (function () { this.a = 1 });
+  table['']() //Y
+}
+JS
+  marked a.js
+  cat > b.ts <<'TS'
+interface Maker<T> {
+  new (x: string): T;
+}
+type F<T> = new (...args: any[]) => T
+export function f(T: any) {
+  return new T //Y
+}
+TS
+  marked b.ts
+}
+
 test_links_dyn_rows() {
   links_dir
   printf 'go() {\n\t"$CMD"\n  "$cmd"\n}\n"${A[@]}"; "$b"\n"$HOME_X" x\n' > a.sh
